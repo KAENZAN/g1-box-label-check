@@ -1,0 +1,796 @@
+{
+"layout": {
+"note": "no stick: tape on the closed gripper's fingertips, gripper 45 deg from the table",
+"box": [
+0.415,
+-0.054
+],
+"table_z": -0.052,
+"box_h": 0.1185,
+"plane": [
+-0.0803,
+0.0586,
+-0.0255
+],
+"touch_dy": -0.02,
+"contact_r": 0.01,
+"front_x": 0.295
+},
+"grid": 0.02,
+"plans": [
+{
+"x": 0.31,
+"y": -0.1,
+"az": 60,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_310_100.npz"
+},
+{
+"x": 0.31,
+"y": -0.12,
+"az": 60,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_310_120.npz"
+},
+{
+"x": 0.31,
+"y": -0.14,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_310_140.npz"
+},
+{
+"x": 0.31,
+"y": -0.16,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_310_160.npz"
+},
+{
+"x": 0.31,
+"y": -0.18,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_310_180.npz"
+},
+{
+"x": 0.31,
+"y": -0.2,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_310_200.npz"
+},
+{
+"x": 0.31,
+"y": -0.22,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_310_220.npz"
+},
+{
+"x": 0.31,
+"y": -0.24,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_310_240.npz"
+},
+{
+"x": 0.31,
+"y": -0.26,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_310_260.npz"
+},
+{
+"x": 0.31,
+"y": -0.28,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_310_280.npz"
+},
+{
+"x": 0.31,
+"y": -0.3,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_310_300.npz"
+},
+{
+"x": 0.31,
+"y": -0.32,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_310_320.npz"
+},
+{
+"x": 0.31,
+"y": -0.34,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_310_340.npz"
+},
+{
+"x": 0.31,
+"y": -0.36,
+"az": 0,
+"turn": 60,
+"ok": true,
+"why": null,
+"file": "t_310_360.npz"
+},
+{
+"x": 0.31,
+"y": -0.38,
+"az": 0,
+"turn": 45,
+"ok": true,
+"why": null,
+"file": "t_310_380.npz"
+},
+{
+"x": 0.31,
+"y": -0.4,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.33,
+"y": -0.1,
+"az": 60,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_330_100.npz"
+},
+{
+"x": 0.33,
+"y": -0.12,
+"az": 60,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_330_120.npz"
+},
+{
+"x": 0.33,
+"y": -0.14,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_330_140.npz"
+},
+{
+"x": 0.33,
+"y": -0.16,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_330_160.npz"
+},
+{
+"x": 0.33,
+"y": -0.18,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_330_180.npz"
+},
+{
+"x": 0.33,
+"y": -0.2,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_330_200.npz"
+},
+{
+"x": 0.33,
+"y": -0.22,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_330_220.npz"
+},
+{
+"x": 0.33,
+"y": -0.24,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_330_240.npz"
+},
+{
+"x": 0.33,
+"y": -0.26,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_330_260.npz"
+},
+{
+"x": 0.33,
+"y": -0.28,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_330_280.npz"
+},
+{
+"x": 0.33,
+"y": -0.3,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_330_300.npz"
+},
+{
+"x": 0.33,
+"y": -0.32,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_330_320.npz"
+},
+{
+"x": 0.33,
+"y": -0.34,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_330_340.npz"
+},
+{
+"x": 0.33,
+"y": -0.36,
+"az": 0,
+"turn": 45,
+"ok": true,
+"why": null,
+"file": "t_330_360.npz"
+},
+{
+"x": 0.33,
+"y": -0.38,
+"az": 0,
+"turn": 45,
+"ok": true,
+"why": null,
+"file": "t_330_380.npz"
+},
+{
+"x": 0.33,
+"y": -0.4,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.35,
+"y": -0.14,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_350_140.npz"
+},
+{
+"x": 0.35,
+"y": -0.16,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_350_160.npz"
+},
+{
+"x": 0.35,
+"y": -0.18,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_350_180.npz"
+},
+{
+"x": 0.35,
+"y": -0.2,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_350_200.npz"
+},
+{
+"x": 0.35,
+"y": -0.22,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_350_220.npz"
+},
+{
+"x": 0.35,
+"y": -0.24,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_350_240.npz"
+},
+{
+"x": 0.35,
+"y": -0.26,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_350_260.npz"
+},
+{
+"x": 0.35,
+"y": -0.28,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_350_280.npz"
+},
+{
+"x": 0.35,
+"y": -0.3,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_350_300.npz"
+},
+{
+"x": 0.35,
+"y": -0.32,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_350_320.npz"
+},
+{
+"x": 0.35,
+"y": -0.34,
+"az": 0,
+"turn": 60,
+"ok": true,
+"why": null,
+"file": "t_350_340.npz"
+},
+{
+"x": 0.35,
+"y": -0.36,
+"az": 0,
+"turn": 45,
+"ok": true,
+"why": null,
+"file": "t_350_360.npz"
+},
+{
+"x": 0.35,
+"y": -0.38,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.35,
+"y": -0.4,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.37,
+"y": -0.14,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.37,
+"y": -0.16,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_370_160.npz"
+},
+{
+"x": 0.37,
+"y": -0.18,
+"az": 45,
+"turn": 0,
+"ok": true,
+"why": null,
+"file": "t_370_180.npz"
+},
+{
+"x": 0.37,
+"y": -0.2,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_370_200.npz"
+},
+{
+"x": 0.37,
+"y": -0.22,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_370_220.npz"
+},
+{
+"x": 0.37,
+"y": -0.24,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_370_240.npz"
+},
+{
+"x": 0.37,
+"y": -0.26,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_370_260.npz"
+},
+{
+"x": 0.37,
+"y": -0.28,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_370_280.npz"
+},
+{
+"x": 0.37,
+"y": -0.3,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_370_300.npz"
+},
+{
+"x": 0.37,
+"y": -0.32,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.37,
+"y": -0.34,
+"az": 0,
+"turn": 45,
+"ok": true,
+"why": null,
+"file": "t_370_340.npz"
+},
+{
+"x": 0.37,
+"y": -0.36,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.37,
+"y": -0.38,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.39,
+"y": -0.14,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: a joint at its limit",
+"file": null
+},
+{
+"x": 0.39,
+"y": -0.16,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_390_160.npz"
+},
+{
+"x": 0.39,
+"y": -0.18,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_390_180.npz"
+},
+{
+"x": 0.39,
+"y": -0.2,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_390_200.npz"
+},
+{
+"x": 0.39,
+"y": -0.22,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_390_220.npz"
+},
+{
+"x": 0.39,
+"y": -0.24,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.39,
+"y": -0.26,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_390_260.npz"
+},
+{
+"x": 0.39,
+"y": -0.28,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_390_280.npz"
+},
+{
+"x": 0.39,
+"y": -0.3,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.39,
+"y": -0.32,
+"az": 0,
+"turn": 45,
+"ok": true,
+"why": null,
+"file": "t_390_320.npz"
+},
+{
+"x": 0.39,
+"y": -0.34,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.41,
+"y": -0.14,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_410_140.npz"
+},
+{
+"x": 0.41,
+"y": -0.16,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_410_160.npz"
+},
+{
+"x": 0.41,
+"y": -0.18,
+"az": 30,
+"turn": 15,
+"ok": true,
+"why": null,
+"file": "t_410_180.npz"
+},
+{
+"x": 0.41,
+"y": -0.2,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.41,
+"y": -0.22,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.41,
+"y": -0.24,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_410_240.npz"
+},
+{
+"x": 0.41,
+"y": -0.26,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.41,
+"y": -0.28,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.41,
+"y": -0.3,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.43,
+"y": -0.14,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "touch: the gripper would touch the box",
+"file": null
+},
+{
+"x": 0.43,
+"y": -0.16,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "touch: the gripper would touch the box",
+"file": null
+},
+{
+"x": 0.43,
+"y": -0.18,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.43,
+"y": -0.2,
+"az": 15,
+"turn": 30,
+"ok": true,
+"why": null,
+"file": "t_430_200.npz"
+},
+{
+"x": 0.43,
+"y": -0.22,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.43,
+"y": -0.24,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+},
+{
+"x": 0.43,
+"y": -0.26,
+"az": 0,
+"turn": 0,
+"ok": false,
+"why": "over_box: an arm does not reach",
+"file": null
+}
+]
+}

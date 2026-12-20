@@ -202,3 +202,69 @@ def test_quantity_with_a_misread_key():
     assert (f["part_no"], f["quantity"]) == ("P-303", 10)
     f = parse_fields(L("品名", "緑茶イーバッグ", "品P-101", "政温20袋"))
     assert (f["part_no"], f["quantity"]) == ("P-101", 20)
+
+
+def _q(part_no, qty, name="緑茶ティーバッグ"):
+    return {"has_label": True, "part_no": part_no, "name": name, "quantity": qty}
+
+
+def test_the_unit_glyph_read_as_a_digit_is_not_a_disagreement():
+    """12/20 robot: '20袋' read as 206 on one face and 208 on another: the same label, not two quantities."""
+    four = {"side1": _q("P-101", 206), "side2": _q("P-101", 208), "side3": _q("P-101", 20), "side4": _q("P-101", 200)}
+    d = decide(four, catalog=CAT)
+    assert d["decision"] == "accept", d
+
+
+def test_real_quantity_disagreements_still_reject():
+    assert decide({"side1": _q("P-101", 20), "side2": _q("P-101", 24)}, catalog=CAT)["decision"] == "reject"
+    assert decide({"side1": _q("P-101", 20), "side2": _q("P-101", 12)}, catalog=CAT)["decision"] == "reject"
+    # 100 on a product of 10 (P-303) is a quantity labels print: not a misread '10本'
+    d = decide({"side1": _q("P-303", 10, "ボールペン"), "side2": _q("P-303", 100, "ボールペン")}, catalog=CAT)
+    assert d["decision"] == "reject" and "数量" in d["why"]
+    # without a catalog too: 206 / 208 are both 20 with the counter read as a digit
+    assert decide({"side1": _q("P-101", 206), "side2": _q("P-101", 208)})["decision"] != "reject"
+
+
+def test_a_part_no_off_a_product_is_that_product_and_two_products_stay_different():
+    """The labels carry only P-101 / P-202 / P-303: a misread 品番 is the nearest product, two products differ."""
+    same = {"side1": _q("P-101", 20), "side2": _q("P-181", 20), "side3": _q("P101", 20), "side4": _q("P-190", 20)}
+    d = decide(same, catalog=CAT)
+    assert d["decision"] == "accept" and d["part_no"] == "P-101", d
+    assert decide({"side1": _q("P-101", 20), "side2": _q("P-202", 20)}, catalog=CAT)["decision"] == "reject"
+    assert decide({"side1": _q("P-303", 10, "ボールペン"), "side2": _q("P-3O3", 10, "ボールペン")}, catalog=CAT)["decision"] != "reject"
+    assert decide({"side1": _q("P-101", 20), "side2": _q("P-181", 20)})["decision"] == "reject"  # no catalog: as read
+
+
+def test_missing_fields_are_completed_from_the_catalog():
+    """品番 unreadable but 品名 or 数量 read: the product they name; 品名 / 数量 missing: the catalog's. Read values stay."""
+    from g1_box_flip.perception.label_check import complete_read
+
+    r = complete_read({"has_label": True, "part_no": None, "name": "緑茶ティーバッグ", "quantity": None}, CAT)
+    assert (r["part_no"], r["quantity"], r["completed"]) == ("P-101", 20, ["part_no", "quantity"])
+    r = complete_read({"has_label": True, "part_no": "P-2", "name": None, "quantity": 506}, CAT)  # 50袋 -> 506 ... 個
+    assert r["part_no"] == "P-202" and r["name"] == "紙コップ"
+    r = complete_read({"has_label": True, "part_no": "P-303", "name": None, "quantity": 12}, CAT)
+    assert r["quantity"] == 12 and r["name"] == "ボールペン"  # a read quantity is never replaced
+    assert complete_read({"has_label": True, "part_no": None, "name": None, "quantity": 7}, CAT)["part_no"] is None
+    four = {"side1": _q("P-101", 20), "side2": {"has_label": True, "part_no": None, "name": "緑茶ティーバッグ", "quantity": None},
+            "side3": {"has_label": True, "part_no": "P-1", "name": None, "quantity": 208}, "side4": _q("P-101", None, None)}
+    assert decide(four, catalog=CAT)["decision"] == "accept"
+
+
+def test_quantity_with_a_misread_counter():
+    """12/20 robot: '20袋' read as '20楼' with the 数量 key lost; a 品番 line or a long number is not a quantity."""
+    from g1_box_flip.perception.label_check import parse_fields
+
+    L = lambda *ts: [(t, 0.9, 10.0, 30.0 * i) for i, t in enumerate(ts)]  # noqa: E731
+    assert int(parse_fields(L("緑茶ティーバッグ", "P-202", "20楼"))["quantity"]) == 20
+    assert parse_fields(L("緑茶ティーバッグ", "P-202"))["quantity"] is None
+    assert parse_fields(L("緑茶ティーバッグ", "P-202", "2024年"))["quantity"] is None
+
+
+def test_counter_read_as_digits_on_any_product():
+    from g1_box_flip.perception.label_check import printed_quantity
+
+    assert [printed_quantity(q) for q in (208, 2047, 206, 20, 506, 104, 100, 12, 7)] == [20, 20, 20, 20, 50, 10, 100, 12, 7]
+    # P-202 labels printing 20袋 read as 208 and 20: the same quantity
+    assert decide({"side1": _q("P-202", 208, "紙コップ"), "side2": _q("P-202", 20, "紙コップ")}, catalog=CAT)["decision"] != "reject"
+    assert decide({"side1": _q("P-202", 50, "紙コップ"), "side2": _q("P-202", 208, "紙コップ")}, catalog=CAT)["decision"] == "reject"

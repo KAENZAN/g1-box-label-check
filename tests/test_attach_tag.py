@@ -362,5 +362,7 @@ def test_run_ends_at_the_ready_pose(plans, monkeypatch, only, interrupt_at):
     monkeypatch.setattr(script, "head_picture", lambda _: (None, None, {}))
     monkeypatch.setattr(script, "look_at_cups", lambda *_: ({"P-101": SimpleNamespace(ok=True, tags=[np.eye(4)], reason="")}, CUPS))
     script.run(args, KIN, -0.06)
-    assert robot.stopped and np.allclose(robot.q[-1], plan.q_ready)
+    # it starts with the arms hanging, so after the ready pose it goes back there, by the sides (PR 50)
+    assert robot.stopped and np.allclose(robot.q[-1], NOMINAL_ARM_Q)
+    assert min(np.abs(q - plan.q_ready).max() for q in robot.q[len(robot.q) // 2:]) < 1e-6
     assert np.abs(np.diff(np.array(robot.q), axis=0)).max() * at.FPS <= CFG.robot.max_joint_speed + 1e-6

@@ -27,7 +27,7 @@ def run(tmp_path, labels, early):
     r.recentre = lambda e: e
     r.do = lambda prim, e, check: (done.append(prim), far if prim == "push" else est)[1]
 
-    def capture(name, rgb, e=None):
+    def capture(name, rgb, e=None, **kw):
         lab = labels[len([d for d in done if d == "push"]) - 1]
         read = {"has_label": False} if lab is None else {
             "has_label": True, "name": P[lab[0]]["names"][0], "part_no": P[lab[0]]["part_no"], "quantity": 12, **lab[1]}
@@ -104,10 +104,55 @@ def test_a_missing_box_estimate_does_not_stop_the_routine_with_the_policy(tmp_pa
     r.estimate = lambda tag: (bad, None)
     r.run_show_vla = lambda est, last: (shows.append((est.reason, bool(last))), ("rgb", None, None, None))[1]
     r.run_show = lambda *a, **k: pytest.fail("no scripted step without an estimate")
-    r.capture = lambda name, rgb, quad=None, hires=None: {"face": name}
+    r.capture = lambda name, rgb, quad=None, hires=None, frames=None: {"face": name}
     r._finish = lambda faces: faces
     assert len(r.run_show_routine()) == 4
     assert shows == [("nominal", False)] * 3 + [("nominal", True)]
     r.executor = "expert"
     with pytest.raises(RuntimeError, match="box not found"):
         r.run_show_routine()
+
+
+@pytest.mark.parametrize("aside, expected", [(True, ["set_aside"]), (False, [])])
+def test_a_rejected_box_is_set_aside_only_when_robot_run_does_not_hand_it_over(tmp_path, aside, expected):
+    """robot_run --on_reject hand_over: the routine leaves the rejected box where it is (set_aside_on_reject False);
+    scripts/turn_release.py takes it after the routine. Default: set aside as before."""
+    r = RT.LabelCheckRoutine.__new__(RT.LabelCheckRoutine)
+    r.out_dir, r.log, r.catalog, r.tags, r.early_reject = str(tmp_path), [], CAT, None, False
+    r.executor, r.vla_prims, r.client, r.table_z, r.decision, r.act_on_decision = "vla", ("show",), object(), -0.073, None, True
+    r.set_aside_on_reject, r.acted = aside, None
+    bad = BoxEstimate(False, np.zeros(3), 0.0, np.zeros(3), -0.073, 0, "no points")
+    calls = []
+    r.estimate = lambda tag: (bad, None)
+    r.run_show_vla = lambda est, last: ("rgb", None, None, None)
+    r.capture = lambda name, rgb, quad=None, hires=None, frames=None: {"face": name}
+    r.set_aside = lambda est: calls.append("set_aside") or True
+    r._finish = lambda faces: (setattr(r, "decision", {"decision": "reject", "why": "labels differ"}), faces)[1]
+    r.run_show_routine()
+    assert calls == expected
+    assert r.acted == ("set_aside" if aside else None)
+
+
+def test_an_estimate_that_does_not_measure_like_a_box_is_not_the_box():
+    """12/20 robot: 3 x 5 x 2 cm at x 0.67 was taken for the box and its footprint remembered."""
+    ok = lambda size, reason="": RT._sane_box(BoxEstimate(True, np.array([0.33, 0.0, 0.0]), 0.0, np.array(size), -0.073, 100, reason)).ok  # noqa: E731
+    assert ok([0.125, 0.131, 0.132])
+    assert not ok([0.03, 0.048, 0.02])
+    assert not ok([0.03, 0.048, 0.047], "truncated")
+    assert ok([0.08, 0.13, 0.13], "truncated")
+    assert not ok([0.544, 0.158, 0.149])  # the box together with a hand (12/20)
+
+
+def test_point_when_every_read_part_number_has_the_same_digits():
+    """12/20 robot, a P-303 box: side 2 read as garbage ('10', 'P-JO'), side 4 as P-30J. Every face whose 品番 was read
+    says 303: point at P-303's tag. Different digits or no 品番 at all: no."""
+    from g1_box_flip.perception.label_check import decide
+
+    lab = lambda pn, name="ボールベン", q=None: {"has_label": True, "part_no": pn, "name": name, "quantity": q}  # noqa: E731
+    reads = {"side1": lab("P-303", q=10), "side2": lab("10", "P-JO"), "side3": lab("P-303"), "side4": lab("P-30J")}
+    d = decide(reads, n_faces=4, catalog=CAT)
+    assert d["decision"] == "unsure"
+    a = RT._accept_on_part_digits(reads, CAT)
+    assert a["decision"] == "accept" and a["part_no"] == "P-303" and a["tag"]["id"] == "T3"
+    assert RT._accept_on_part_digits({"side1": lab("P-303"), "side2": lab("P-101")}, CAT) is None
+    assert RT._accept_on_part_digits({"side1": lab(None), "side2": {"has_label": False}}, CAT) is None

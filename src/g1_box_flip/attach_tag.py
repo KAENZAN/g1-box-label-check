@@ -16,6 +16,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import numpy as np
 import pinocchio as pin
@@ -148,7 +149,8 @@ def _block(coal, half):
 class Scene:
     """Distances of both arms, and of the tag in the gripper, to the robot, the table, the box and the cups."""
 
-    def __init__(self, kin: G1ArmKinematics, cfg, table_z: float, box_T: np.ndarray, cups: dict, stays=()):
+    def __init__(self, kin: G1ArmKinematics, cfg, table_z: float, box_T: np.ndarray, cups: dict, stays=(), holder=None):
+        """holder: (vertices, triangles) that stand at `cups` instead of the open paper cups (tag_layout.py)."""
         t = CFG.table
         self._spheres = {}
         self.col = BodyCollision(kin, "right", (table_z, t.front_x, t.size[0], t.size[1], t.size[2]))
@@ -165,6 +167,8 @@ class Scene:
         # the space above a neighbour's rim that its tags can reach, whichever way they lean
         r, z1 = c.r_top + 0.01, c.height + g.sticks_out
         self.above = _hull(coal, [[r * np.cos(x), r * np.sin(x), z] for z in (c.height, z1) for x in a])
+        if holder is not None:
+            self.cup = self.above = _mesh(coal, *holder)
         self.tag = _block(coal, (g.width / 2, TAG_THICK / 2, g.height / 2))
         self.cups = {k: (pose(None, (*c["xy"], table_z)),
                          ) for k, c in cups.items()}
@@ -231,9 +235,9 @@ class _Planner:
         self.segments: list[Segment] = []
         self.max_dq = float(CFG.robot.max_joint_speed) / FPS
 
-    def _finish(self, seg: Segment, tag_T, touch):
+    def _finish(self, seg: Segment, tag_T, touch, every: int = CHECK_EVERY):
         for j in range(len(seg.q)):
-            if j % CHECK_EVERY and j != len(seg.q) - 1:
+            if j % every and j != len(seg.q) - 1:
                 continue
             seg.clear = self.scene.distances(seg.q[j], seg.open_mm, self.target, tag_T, touch, seg.clear)
         if seg.pos_err > self.lim.pos or seg.rot_err > self.lim.rot:
@@ -259,7 +263,7 @@ class _Planner:
         q[:, :7] = path[::-1, :7] + fade[:, None] * (self.q[:7] - path[-1, :7])
         self._finish(Segment(name, q, open_mm), None, ())
 
-    def line(self, name, goal: dict, seconds, open_mm, tag_T=None, touch=(), **kw):
+    def line(self, name, goal: dict, seconds, open_mm, tag_T=None, touch=(), every: int = CHECK_EVERY, **kw):
         """goal: {arm (0 left, 1 right): (position, rotation)}; the other arm keeps its joints."""
         M = self.kin.palm_poses(self.q)
         n = max(2, int(round(seconds * FPS)))
@@ -280,7 +284,7 @@ class _Planner:
                 ep = max(ep, float(np.linalg.norm(N[a].translation - P[a])))
                 er = max(er, float(np.degrees(np.linalg.norm(pin.log3(R[a] @ N[a].rotation.T)))))
             out.append(q.copy())
-        self._finish(Segment(name, np.array(out), open_mm, pos_err=ep, rot_err=er, **kw), tag_T, touch)
+        self._finish(Segment(name, np.array(out), open_mm, pos_err=ep, rot_err=er, **kw), tag_T, touch, every)
 
 
 def _cannot_reach(kin, P, R1, q, points) -> bool:
@@ -303,6 +307,57 @@ def _seeds(q0):
         q[:7] = q0[:7]
         q[8], q[9], q[11] = roll, yaw, wrist
         yield q
+
+
+def place_and_press(a: _Planner, top: np.ndarray, yd: float, yaw: float, tag_T: np.ndarray, q_ready: np.ndarray, tack: bool,
+                    tack_offset=None, tack_yd: float | None = None, along: float | None = None,
+                    tack_hand: dict | None = None, left_press: dict | None = None):
+    """From the tag in the closed gripper to the ready pose: lay it on `top` with the hand at `yaw`, hold it with the
+    left hand, let go, press. yd: yaw of the box [deg]; tag_T: the tag in the palm frame; tack_offset: where the left
+    hand presses, from the box centre (default: attach.tack.offset); tack_yd: how far the left hand turns with the box
+    (default: yd). along: direction of the tag's length on the box [deg]; the tag is then tipped forward about its own
+    width, so that its whole far edge lands first and not a corner (default: about the hand).
+    tack_hand: yaw, pitch, roll, tip, depth of the left hand to use instead of attach.tack.
+    left_press: {depth, hold, hop}: the left hand, which is there already, also presses the middle: up by hop, over, down.
+    The closed gripper is then not needed for it and both arms go home together. Only with tack."""
+    cfg = CFG.attach
+    pl, pr, tk, rel = cfg.place, cfg.press, SimpleNamespace(**{**vars(cfg.tack), **(tack_hand or {})}), cfg.open_mm.release
+    if along is None:
+        Rp = rpy(yaw, pl.pitch, pl.roll)
+    else:
+        Rp = rpy(along, pl.pitch, 0) @ rpy(yaw - along, 0, pl.roll)
+    p_place = top + UP * pl.height - Rp @ tag_T[:3, 3]
+    p_back = p_place - Rp[:, 0] * 0.07
+    Rs = rpy(yaw, pr.pitch, pl.roll)
+    p_press = top - UP * pr.depth - Rs[:, 0] * pr.tip_x
+    RL = rpy(tk.yaw + (yd if tack_yd is None else tack_yd), tk.pitch, tk.roll)
+    p_tack = top + rpy(yd, 0, 0) @ np.array([*(tack_offset or tk.offset), 0.0]) + UP * (TAG_THICK - tk.depth) - RL @ np.array(tk.tip)
+    a.line("carry", {1: (p_place + UP * 0.07, Rp)}, 2.0, 0.0, tag_T)
+    a.line("lower", {1: (p_place, Rp)}, 1.0, 0.0, tag_T, touch=("tag",))
+    if tack:
+        a.line("tack_over", {0: (p_tack + UP * 0.06, RL)}, 1.5, 0.0, tag_T, touch=("tag",))
+        over = a.segments[-1].q
+        a.line("tack", {0: (p_tack, RL)}, 0.7, 0.0, tag_T, touch=("tag", "left_rubber_hand"), hold=0.2)
+    held = ("left_rubber_hand",) if tack else ()
+    a.line("retreat", {1: (p_back, Rp)}, 0.8, rel, touch=held, settle=0.3)
+    if tack and left_press:
+        lp = SimpleNamespace(**left_press)
+        p_mid = top + UP * (TAG_THICK - lp.depth) - RL @ np.array(tk.tip)
+        # straight up first: moving over while it still presses would drag the tag along
+        a.line("raise", {0: (p_tack + UP * lp.hop, RL), 1: (p_back + UP * 0.05, Rp)}, 0.5, rel, touch=held)
+        a.line("press_over", {0: (p_mid + UP * lp.hop, RL)}, 0.4, 0.0, touch=held)
+        a.line("press", {0: (p_mid, RL)}, 0.4, 0.0, touch=held, hold=lp.hold)
+        a.line("up", {0: (p_mid + UP * 0.06, RL)}, 0.5, 0.0, touch=held)
+        a.joint("home", q_ready, 1.5, 0.0)
+        return
+    a.line("raise", {1: (p_back + UP * 0.05, Rp)}, 0.5, rel, touch=held)
+    if tack:
+        a.line("tack_up", {0: (p_tack + UP * 0.06, RL)}, 0.5, 0.0, touch=held)
+        a.back("left_home", over, 0.0)
+    a.line("press_over", {1: (p_press + UP * 0.05, Rs)}, 1.2, 0.0)
+    a.line("press", {1: (p_press, Rs)}, 0.8, 0.0, touch=("right_hand",), hold=pr.hold)
+    a.line("up", {1: (p_press + UP * 0.06, Rs)}, 0.6, 0.0, touch=("right_hand",))
+    a.joint("home", q_ready, 1.5, 0.0)
 
 
 def plan_attach(part_no: str, kin: G1ArmKinematics | None = None, table_z: float | None = None, box_xy=None,
@@ -330,12 +385,9 @@ def plan_attach(part_no: str, kin: G1ArmKinematics | None = None, table_z: float
     q_ready = ready_q(kin, tz)
     q0 = q_ready if q_start is None else np.asarray(q_start, np.float64)
 
-    cup, g, pl, pr, tk = cups[part_no], cfg.grip, cfg.place, cfg.press, cfg.tack
+    cup, g = cups[part_no], cfg.grip
     Tt = leaning_tag(cup, -1, tz) if tag_pose is None else np.asarray(tag_pose, np.float64)
-    RL = rpy(tk.yaw + yd, tk.pitch, tk.roll)
-    off = rpy(yd, 0, 0) @ np.array([*tk.offset, 0.0])
-    p_tack = top + off + UP * (TAG_THICK - tk.depth) - RL @ np.array(tk.tip)
-    pick, rel = cfg.open_mm.pick, cfg.open_mm.release
+    pick = cfg.open_mm.pick
 
     best = (-1, None)  # the attempt that got farthest explains the refusal
     for (pitch, follow), seed in itertools.product(g.ways, list(_seeds(q0))):
@@ -343,12 +395,6 @@ def plan_attach(part_no: str, kin: G1ArmKinematics | None = None, table_z: float
         p_pre = p_grip - Rk[:, 0] * 0.08
         p_out = p_grip + T_closed[:3, 2] * 0.09  # pulled out along the tag: less drag on the cup and the other tag
         tag_T = np.linalg.inv(pose(Rk, p_grip)) @ T_closed
-        yaw = 90.0 - pitch + yd  # puts the tag square on the box
-        Rp = rpy(yaw, pl.pitch, pl.roll)
-        p_place = top + UP * pl.height - Rp @ tag_T[:3, 3]
-        p_back = p_place - Rp[:, 0] * 0.07
-        Rs = rpy(yaw, pr.pitch, pl.roll)
-        p_press = top - UP * pr.depth - Rs[:, 0] * pr.tip_x
         P = np.array([m.translation for m in kin.palm_poses(q0)])
         R = np.array([m.rotation for m in kin.palm_poses(q0)])
         P[1], R[1] = p_pre, Rk
@@ -362,22 +408,7 @@ def plan_attach(part_no: str, kin: G1ArmKinematics | None = None, table_z: float
             a.joint("approach", q_pre, 1.5, pick)
             a.line("insert", {1: (p_grip, Rk)}, 1.0, pick)
             a.line("lift", {1: (p_out, Rk)}, 1.0, 0.0, tag_T, settle=0.5)
-            a.line("carry", {1: (p_place + UP * 0.07, Rp)}, 2.0, 0.0, tag_T)
-            a.line("lower", {1: (p_place, Rp)}, 1.0, 0.0, tag_T, touch=("tag",))
-            if tack:
-                a.line("tack_over", {0: (p_tack + UP * 0.06, RL)}, 1.5, 0.0, tag_T, touch=("tag",))
-                over = a.segments[-1].q
-                a.line("tack", {0: (p_tack, RL)}, 0.7, 0.0, tag_T, touch=("tag", "left_rubber_hand"), hold=0.2)
-            held = ("left_rubber_hand",) if tack else ()
-            a.line("retreat", {1: (p_back, Rp)}, 0.8, rel, touch=held, settle=0.3)
-            a.line("raise", {1: (p_back + UP * 0.05, Rp)}, 0.5, rel, touch=held)
-            if tack:
-                a.line("tack_up", {0: (p_tack + UP * 0.06, RL)}, 0.5, 0.0, touch=held)
-                a.back("left_home", over, 0.0)
-            a.line("press_over", {1: (p_press + UP * 0.05, Rs)}, 1.2, 0.0)
-            a.line("press", {1: (p_press, Rs)}, 0.8, 0.0, touch=("right_hand",), hold=pr.hold)
-            a.line("up", {1: (p_press + UP * 0.06, Rs)}, 0.6, 0.0, touch=("right_hand",))
-            a.joint("home", q_ready, 1.5, 0.0)
+            place_and_press(a, top, yd, 90.0 - pitch + yd, tag_T, q_ready, tack)  # this yaw puts the tag square on the box
             return Plan(part_no, tz, q_ready, a.segments, tag_T, scene)
         except AttachError as e:
             if len(a.segments) > best[0]:
@@ -385,14 +416,15 @@ def plan_attach(part_no: str, kin: G1ArmKinematics | None = None, table_z: float
     raise best[1]
 
 
-def turning_clearance(kin: G1ArmKinematics | None = None, table_z: float | None = None, cups: dict | None = None) -> float:
+def turning_clearance(kin: G1ArmKinematics | None = None, table_z: float | None = None, cups: dict | None = None,
+                      box_xy=None, holder=None) -> float:
     """Smallest distance [m] between the right arm and the cups (with their tags) while the fingertip pinch
-    turns the box +-45 deg at box_xy. A negative value: the cups stand in the way of the label check."""
+    turns the box +-45 deg at box_xy (default: attach.box_xy). A negative value: the cups stand in the way of the label check."""
     cfg = CFG.attach
     kin = kin or G1ArmKinematics()
     tz = default_table_z() if table_z is None else float(table_z)
-    c = np.array([*cfg.box_xy, tz + BOX_HEIGHT / 2])
-    scene = Scene(kin, cfg, tz, pose(None, c), cups or CFG.raw["attach"]["cups"])
+    c = np.array([*(cfg.box_xy if box_xy is None else box_xy), tz + BOX_HEIGHT / 2])
+    scene = Scene(kin, cfg, tz, pose(None, c), cups or CFG.raw["attach"]["cups"], holder=holder)
     R, q, best = rpy(PINCH_YAW, PINCH_PITCH, 0), ready_q(kin, tz), np.inf
     for gap in (0.0, 0.03):
         for th in np.radians(np.arange(-45, 46, 9)):

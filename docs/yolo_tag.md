@@ -13,6 +13,11 @@ how the tag is presented and how it is found:
 | Planning | checked against collisions (coal) | straight-line hand paths; checked: reach, table, distance between the hands. **No general collision check** |
 | Lay and press | left hand holds, gripper backs out, fingertips press | the same steps and the same `attach` values of `configs/sim.yaml` |
 
+**For a tag that lies loose on an upturned cup, use `scripts/yolo_tag/attach.py`** (`docs/tag_layout.md`): the same
+measurement, but a collision-checked plan, a stop after a 15 mm lift, and another pose of the left hand. With the pose of
+`attach.tack`, which `pinch_tag.py` uses, the roots of the fingers are 28 mm lower than the fingertip: in simulation they
+hit the box first and the tag is not held down.
+
 ## Status: what has and has not run
 
 - Detector: exported and timed on the Jetson AGX Orin (7 ms in the model, 17 ms a call).
@@ -36,6 +41,7 @@ how the tag is presented and how it is found:
 | `yolo_detect.py` | camera only: every detection with its place on the table, and a picture |
 | `tag_measure.py` | camera only: every tag's place, plane, direction, the end toward the robot and the air under it; the box; writes `tags.json` and `tags.jpg` |
 | `pinch_tag.py` | measures (runs `tag_measure.py`), plans, prints the plan; with `--run` asks and moves the robot |
+| `attach.py` | measures, plans with `tag_layout.py` (reach and collisions), prints the plan; with `--run` asks and moves the robot |
 | `reach_map.py` | offline: for which places, heights and slopes of the tag edge the pick plans |
 | `where_hand.py` | read-only on the robot: where the right fingertips are by the joint angles, against the last plan |
 

@@ -228,7 +228,166 @@ def plan_turn_release(side: str, kin: G1ArmKinematics | None = None, table_z: fl
     return TurnPlan(side, a, tz, q_ready, p.segments, landing[:3, 3].copy(), scene)
 
 
-__all__ = ["AttachError", "FPS", "Move", "TurnPlan", "default_table_z", "pinch", "plan_turn_release"]
+def plan_tail(side: str, kin: G1ArmKinematics, table_z: float, cups: dict | None = None) -> TurnPlan:
+    """The hand-over planned once ahead (a box square at the marked spot): its segments from "turn" on, and the pose at the
+    end of "lift" (the box carried 10 cm above the table in front of the robot), are the same for every box. Used by
+    plan_from_hold(), which only has to get the box from the hands of a policy show to that pose."""
+    return plan_turn_release(side, kin, table_z, None, 0.0, {} if cups is None else cups)
+
+
+def tips_of(kin, q14: np.ndarray) -> np.ndarray:
+    """The two fingertip points (left, right) of pinch() for an arm pose, (2, 3) torso frame."""
+    out = []
+    for m, g, s in zip(kin.palm_poses(np.asarray(q14, np.float64)), hand_pair(), (1.0, -1.0)):
+        out.append(m.translation + m.rotation @ np.array([g.pinch_tip[0], -s * g.pinch_tip[1], 0.0]))
+    return np.array(out)
+
+
+HOLD_MAX_GAP = 0.008  # fingertips this far outside the faces of a 12.5 cm box at most: they still hold it [m]
+
+
+def _smooth(x: float) -> float:
+    x = min(1.0, max(0.0, x))
+    return 0.5 - 0.5 * math.cos(math.pi * x)
+
+
+def plan_from_hold(tail: TurnPlan, kin: G1ArmKinematics, q_hold: np.ndarray, seconds: float = 1.6) -> list[Move]:
+    """From a pose in which both fingertips hold the box (a policy show, box tilted toward the camera) straight into the
+    start of tail's "turn", as one segment: the two fingertips move rigidly with the box (their distance, the grip, does
+    not change). The box rises first (the height leads: half of it in the first 40% of the time, 12/20 robot: a straight
+    line from a low hold came 2.0 cm from the table) and goes to release.carry_xy 10 cm above the table, turning square;
+    the palms turn to the pinch of the planned hand-over about the fingertips; the last 25% blends into tail's pose, so
+    the turn follows without a separate move. Checked like the plan. q_hold: (15,), waist 0. AttachError when the hands
+    do not hold a box or it cannot be planned."""
+    cfg = CFG.release
+    q0 = np.asarray(q_hold, np.float64).copy()
+    tips0 = tips_of(kin, q0[:14])
+    gap = float(np.linalg.norm(tips0[0] - tips0[1])) / 2 - HALF
+    if gap > HOLD_MAX_GAP or gap < -0.05:
+        raise AttachError(f"the fingertips are {2 * (gap + HALF) * 100:.1f} cm apart: they do not hold the box")
+    yaw0 = math.atan2(-(tips0[0] - tips0[1])[0], (tips0[0] - tips0[1])[1])
+    c0 = tips0.mean(axis=0) - UP * cfg.grip_up
+    c1 = np.array([*cfg.carry_xy, tail.table_z + BOX_HEIGHT / 2]) + UP * cfg.lift
+    T0, T1 = pose(rpy(math.degrees(yaw0), 0, 0), c0), pose(None, c1)
+    q_goal = tail["lift"].q[-1].copy()
+    R1 = [m.rotation for m in kin.palm_poses(q_goal[:14])]
+    M0 = kin.palm_poses(q0[:14])
+    offs = [np.array([g.pinch_tip[0], -s * g.pinch_tip[1], 0.0]) for g, s in zip(hand_pair(), (1.0, -1.0))]
+    p = _Planner(kin, tail.scene, cfg, q0)
+    dR = pin.log3(T1[:3, :3] @ T0[:3, :3].T)
+    last = None
+    for slower in (1.0, 1.5, 2.25):
+        n = max(8, int(round(seconds * slower * FPS)))
+        q, out, loads, ep, er = q0.copy(), [], [], 0.0, 0.0
+        nb = max(2, n // 4)
+        for j in range(1, n + 1):
+            u = j / n
+            uz, uxy = _smooth(u / 0.7), _smooth((u - 0.15) / 0.85)
+            T = T0.copy()
+            T[:3, 3] = c0 + np.r_[uxy * (c1 - c0)[:2], uz * (c1 - c0)[2]]
+            T[:3, :3] = pin.exp3(uxy * dR) @ T0[:3, :3]
+            rel = T @ np.linalg.inv(T0)
+            tips = [rel[:3, :3] @ t + rel[:3, 3] for t in tips0]
+            R = np.array([m.rotation @ pin.exp3(uxy * pin.log3(m.rotation.T @ r)) for m, r in zip(M0, R1)])
+            P = np.array([t - r @ o for t, r, o in zip(tips, R, offs)])
+            q[:14], _ = kin.solve(P, R, q[:14], iters=30, max_dq=p.max_dq)
+            qo = q.copy()
+            if j > n - nb:  # blend into the planned hand-over's pose
+                w = _smooth((j - (n - nb)) / nb)
+                qo = (1 - w) * q + w * q_goal
+            N = kin.palm_poses(qo[:14])
+            if j <= n - nb:
+                ep = max(ep, max(float(np.linalg.norm(m.translation - pp)) for m, pp in zip(N, P)))
+                er = max(er, max(float(np.degrees(np.linalg.norm(pin.log3(r @ m.rotation.T)))) for m, r in zip(N, R)))
+            out.append(qo)
+            loads.append(T)
+        if ep <= p.lim.pos and er <= p.lim.rot:
+            break
+    out = np.array(out)
+    jump = np.abs(out[0, :14] - q0[:14]).max()
+    if jump > 0.008:  # the first IK step may jump in the arm's redundancy: ease into it (as in plan_rise)
+        m = int(math.ceil(jump / 0.008))
+        out = np.vstack([q0 + (np.arange(1, m + 1) / (m + 1))[:, None] * (out[0] - q0), out])
+        loads = [loads[0]] * m + loads
+    if np.abs(np.diff(out[:, :14], axis=0)).max() > 1.5 * p.max_dq:
+        raise AttachError("carry: the arms would move faster than the robot's limit")
+    p._finish(Move("carry", out, 0.0, pos_err=ep, rot_err=er, holding=True), loads, None)
+    return p.segments
+
+
+RISE = 0.05  # [m] the box straight up first, before the carry is planned
+
+
+def plan_rise(tail: TurnPlan, kin: G1ArmKinematics, q_hold: np.ndarray, rise: float = RISE, seconds: float = 0.8) -> Move:
+    """The first move of the hand-over from the hold, quick to plan (about 25 IK steps): both fingertips straight up by
+    `rise` with the box, the palms keep their orientation (the grip does not change). Checked like the plan. Moving up is
+    moving away from the table; the carry is planned from its end while it runs."""
+    cfg = CFG.release
+    q0 = np.asarray(q_hold, np.float64).copy()
+    tips0 = tips_of(kin, q0[:14])
+    gap = float(np.linalg.norm(tips0[0] - tips0[1])) / 2 - HALF
+    if gap > HOLD_MAX_GAP or gap < -0.05:
+        raise AttachError(f"the fingertips are {2 * (gap + HALF) * 100:.1f} cm apart: they do not hold the box")
+    yaw0 = math.atan2(-(tips0[0] - tips0[1])[0], (tips0[0] - tips0[1])[1])
+    c0 = tips0.mean(axis=0) - UP * cfg.grip_up
+    M0 = kin.palm_poses(q0[:14])
+    p = _Planner(kin, tail.scene, cfg, q0)
+    n = max(4, int(round(seconds * FPS)))
+    q, out, loads, ep = q0.copy(), [], [], 0.0
+    for j in range(1, n + 1):
+        dz = rise * _smooth(j / n)
+        P = np.array([m.translation + UP * dz for m in M0])
+        R = np.array([m.rotation for m in M0])
+        q[:14], _ = kin.solve(P, R, q[:14], iters=15, max_dq=p.max_dq)
+        ep = max(ep, max(float(np.linalg.norm(m.translation - pp)) for m, pp in zip(kin.palm_poses(q[:14]), P)))
+        out.append(q.copy())
+        loads.append(pose(rpy(math.degrees(yaw0), 0, 0), c0 + UP * dz))
+    out = np.array(out)
+    jump = np.abs(out[0, :14] - q0[:14]).max()
+    if jump > 0.008:  # the first IK step may jump in the arm's redundancy (12/20 replay: 50 mrad): ease into it
+        m = int(math.ceil(jump / 0.008))
+        lead = q0 + (np.arange(1, m + 1) / (m + 1))[:, None] * (out[0] - q0)
+        out = np.vstack([lead, out])
+        loads = [loads[0]] * m + loads
+    p._finish(Move("rise", out, 0.0, pos_err=ep, holding=True), loads, None)
+    return p.segments[0]
+
+
+def planner_process(conn, side: str, table_z: float, cups):
+    """A process of its own that plans the hand-over (multiprocessing, spawn): the control loop keeps its time. Plans the
+    tail once and sends ("ready", landing, q_ready, [(name, q, hold, holding)]) or ("error", text); then for every
+    ("plan", tag, q_hold) sends ("rise", tag, q_hold, q or None, text) at once and ("carry", tag, q_start, q or None, text)
+    when it is planned (from the end of the rise)."""
+    try:
+        kin = G1ArmKinematics()
+        tail = plan_tail(side, kin, table_z, cups)
+        conn.send(("ready", tail.landing, tail.q_ready, [(s.name, s.q, s.hold, s.holding) for s in tail.segments
+                                                          if s.name not in ("over", "down", "close", "lift")]))
+    except Exception as e:  # noqa: BLE001
+        conn.send(("error", repr(e)))
+        return
+    while True:
+        try:
+            msg = conn.recv()
+        except EOFError:
+            return
+        if msg[0] != "plan":
+            return
+        _, tag, q_hold = msg
+        try:  # the rise first, sent at once: the robot moves it while the carry is planned from its end
+            rise = plan_rise(tail, kin, q_hold)
+            conn.send(("rise", tag, q_hold, rise.q, ""))
+        except AttachError as e:
+            conn.send(("rise", tag, q_hold, None, str(e)))
+            continue
+        try:
+            seg = plan_from_hold(tail, kin, rise.q[-1])[0]
+            conn.send(("carry", tag, rise.q[-1], seg.q, f"table {min(seg.clear.get('table', 1), rise.clear.get('table', 1)) * 100:.1f} cm"))
+        except AttachError as e:
+            conn.send(("carry", tag, rise.q[-1], None, str(e)))
+
+
+__all__ = ["AttachError", "FPS", "Move", "TurnPlan", "default_table_z", "pinch", "plan_from_hold", "plan_rise", "plan_tail", "planner_process", "plan_turn_release", "tips_of"]
 
 
 def plan_turned(side, kin, table_z, box_xy, box_yaw, cups, angle_deg, max_skew: float = 25.0):

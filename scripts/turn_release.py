@@ -117,7 +117,7 @@ class Runner:
                 stopped = True
 
 
-SIDE_DEG = (40.0, 15.0, 60.0, 20.0)  # shoulder pitch, roll, yaw and elbow of the left arm (mirrored on the right)
+from g1_box_flip.robot.rise import SIDE_DEG  # noqa: E402  the forward side pose of PR #67 (the old one swung the arms back, the robot leaned back)
 
 
 def side_pose(q_ready: np.ndarray) -> np.ndarray:

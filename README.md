@@ -31,6 +31,22 @@ Jetson deployment are all here.
 
 Current state and open problems: [docs/status.md](docs/status.md).
 
+## More in the repository
+
+Work of the other team members, merged from their branches on 12/20. The robot-side parts have not been run on the
+robot; no success rate for them is recorded here.
+
+- **Label check on the robot**: a resident OCR reader (`scripts/ocr_server.py`), key frames taken over the whole show
+  (`perception/show_frames.py`), reads made while the policy holds the box, and a box with disagreeing labels handed
+  over with both hands (`robot_run.py faces --on_reject hand_over`, `docs/turn_release.md`).
+- **Pointing at the matching tag and saying the result**: `src/g1_box_flip/point_tag.py` (checked joint paths,
+  [docs/point_tag.md](docs/point_tag.md)), spoken clips in `assets/voice/` played by `robot/voice.py`.
+- **Attaching the tag**, three approaches: a sticky stick on the gripper with a library of checked plans
+  (`scripts/stick_tag/`), a loose tag on an upturned cup found by a YOLO detector (`scripts/yolo_tag/`,
+  [docs/yolo_tag.md](docs/yolo_tag.md), [docs/tag_layout.md](docs/tag_layout.md)), and a simulated jig
+  (`scripts/tag_jig_sim.py`).
+- **Optional smoothing of the scripted show** (`primitives.show.smooth_steps`, off by default).
+
 ## Data and models
 
 All simulation episodes and the checkpoints are in one public Hugging Face repository:
@@ -86,6 +102,8 @@ Team KAENZAN: Max-Bin, arjenou, WANG-Pei777, kalfazed, Giovanni688 (GitHub handl
 
 - `assets/urdf/g1_body29_hand14.urdf` and the collision geometry in `assets/collision/` are derived from Unitree's
   G1 model files; see Unitree's repositories (`unitree_ros`, `unitree_sim_isaaclab`) for their terms.
+- `assets/voice/*.wav` are short spoken clips for the robot's speaker; the tool that made them is not recorded in this
+  repository.
 - The simulator is NVIDIA Isaac Sim / Isaac Lab (installed separately, under NVIDIA's terms). The policy is
   X-VLA through Hugging Face LeRobot; the base weights are `lerobot/xvla-base`.
 - Benchmarks in `deploy/jetson/` use the public LIBERO checkpoints of GR00T N1.7, X-VLA and pi0.5 from their

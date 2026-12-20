@@ -60,6 +60,44 @@ B is the fallback if the policy misbehaves on the robot. C does not use the dept
 Add `--ocr_cmd "<python> scripts/read_label.py"` (or the team's reader) to read the labels and decide, and
 `--record data/real_faces` to keep recordings (on the Jetson the frames are saved as jpg: no libx264).
 
+**Faster OCR (12/20, Jetson):** the command above starts Python and loads the OCR models for every face (1.6 s, of which
+the reading is 0.2 s). Start the resident reader once, in the OCR venv, and give the routine the light client:
+
+```bash
+<ocr-venv>/bin/python scripts/ocr_server.py --port 5560 &                         # once; "ocr ready in ~1 s"
+--ocr_cmd "<python with pyzmq> scripts/read_label.py --server tcp://127.0.0.1:5560"   # per face: 0.27 s
+```
+
+**Key frames during the show (12/20).** The policy path no longer depends on one frame. From step 40 to 150 after the arms
+leave ready, every step where both hands hold the box is offered to a frame bank (`perception/show_frames.py`): the 3
+most level frames (palm-line yaw within 12 deg, smallest hand-level error) and, per 10 deg of yaw up to 55 deg, the stillest
+oblique frame. The box yaw comes from the palms (`box_yaw_from_palms`; checked on the 12/20 recordings: 0 +- 3 deg while
+held, 5 -> 24 deg in the last 25 steps of the turn out). What changes:
+
+- no level frame in the read window (before: the show was dropped and repeated): the least turned key frame is read, cut out with its own yaw;
+- first read incomplete (no label, or 品番 / 品名 / 数量 missing): up to 4 more frames of the same face (level first, oblique up to 30 deg)
+  are read and merged: the 品番 most reads agree on, then the most complete read; `routine.json` keeps them in `key_frames`;
+- the face beside the shown one, on the oblique frame with two faces in view, is read as an attempt (`reads_adj`). The head camera
+  looks down ~60 deg, so both faces are very oblique (cos 0.22 / 0.27 at 45 deg; a flat near face is 0.40) and the text is
+  squeezed 4x: expect few reads. It joins the decision only when its header names a face no near read has and its 品番 agrees with
+  the near reads, so it can complete the set of faces but cannot make labels disagree.
+
+**Labels disagree: hand the box over (PR #33, 12/20).** `faces ... --on_reject hand_over --reject_side left|right --reject_speed 0.5`
+(`--mode motion` and `--calib`, which `$R` has). While a policy show holds the box, its face is read on level frames through the
+OCR server (back to back, up to 8, printed as `live read sideN #i`); when 2 reads agree on the 品番 (and more than half of them)
+and `decide()` says reject, the policy stops and the box goes straight on from the hands: up 5 cm at once (planned in ~0.3 s by
+a planner process), the carry to 10 cm above the table in front planned meanwhile and blended into the waist turn (90 deg), lowered
+into the larger box at 0.33 m to that side, let go, waist back, ready. The tail of the motion is planned once at the start (~20 s,
+in the background). Robot 12/20: done twice, first command 0.7-0.9 s after the decision. `--yes` does not ask; without it one
+question. Ctrl-C with the box in the hands: it stops and keeps holding until Enter. A reject found only after the box is put down
+falls back to `scripts/turn_release.py` (grasp again; often out of reach after a turn out). Default `--on_reject set_aside`.
+
+**Labels agree: point at the matching tag (12/20).** One hand points at the tag with the box's 品番 (left to right: P-303, P-202,
+P-101, 50 cm ahead, +20 / 0 / -20 deg). Try it alone first: `$R point --part all` (`docs/point_tag.md`). Not run on the robot.
+
+Without a server the client waits 5 s, then reads in its own process (it needs the OCR venv for that). The OCR input is also
+smaller now (`OCR_MIN_SIDE` 520, detector 544: 25% faster, same reads on 28 rendered labels at three view qualities).
+
 ## 3. Policy server
 
 ```bash

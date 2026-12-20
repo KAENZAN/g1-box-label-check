@@ -50,6 +50,8 @@ from g1_box_flip.robot.routine import (  # noqa: E402
     ik,
     plan_expert,
     ready_pose,
+    city_clip,
+    follow_point,
 )
 
 
@@ -95,6 +97,175 @@ class Recorder:
         if not success:
             os.rename(self.base + ".mp4", self.base + "_failed.mp4")
         print(f"saved {self.base}.npz success={success}", flush=True)
+
+
+class HandOverFromHold:
+    """hand_over_cb for the routine (robot_run --on_reject hand_over): the labels disagree while a policy show holds the box.
+
+    A planner process (g1_box_flip.turn_release.planner_process, spawn: the control loop keeps its time) plans the tail of
+    the hand-over at the start (about 20 s on the Jetson, while the robot does other things). When the labels disagree,
+    the arms go on from where the policy left them: first the box straight up (planned in about 0.2 s), and while that
+    runs the carry is planned from its end (about 1.3 s), then the carry blends into the waist turn. Planning the carry
+    ahead while the box is held does not work: the policy moves the arms 0.1-0.2 rad per 10 steps in the hold (12/20).
+    Asks before it moves unless --yes. Ctrl-C while holding: the robot stops and keeps holding until Enter."""
+
+    def __init__(self, args, robot, kin, routine):
+        import multiprocessing as mp
+
+        from g1_box_flip.turn_release import planner_process
+
+        self.args, self.robot, self.kin, self.routine = args, robot, kin, routine
+        ctx = mp.get_context("spawn")
+        self.conn, child = ctx.Pipe()
+        self.proc = ctx.Process(target=planner_process, args=(child, args.reject_side, args.table_z, None if args.reject_cups else {}), daemon=True)
+        self.proc.start()
+        self.ready, self.error, self.got = None, None, {}
+
+    def _poll(self, wait_s: float = 0.0):
+        if self.conn.poll(wait_s):
+            while True:
+                m = self.conn.recv()
+                if m[0] == "ready":
+                    self.ready = m
+                elif m[0] == "error":
+                    self.error = m[1]
+                else:
+                    self.got[(m[0], m[1])] = m
+                if not self.conn.poll():
+                    break
+
+    def _wait(self, key, seconds):
+        t0 = time.time()
+        while key not in self.got and time.time() - t0 < seconds:
+            self._poll(0.02)
+        return self.got.get(key)
+
+    def __call__(self, q_hold) -> bool:
+        import turn_release as tr  # scripts/turn_release.py
+        from g1_box_flip.turn_release import Move
+
+        t_call = time.time()
+        q_hold = np.asarray(q_hold, np.float64)
+        t0 = time.time()
+        while self.ready is None and self.error is None and time.time() - t0 < 90:
+            self._poll(0.2)
+        if self.ready is None:
+            print(f"hand over: no plan ({self.error or 'still planning'})", flush=True)
+            return False
+        _, landing, q_ready, tail = self.ready
+        tag = time.time()
+        self.conn.send(("plan", tag, q_hold))
+        rise = self._wait(("rise", tag), 5.0)
+        if rise is None or rise[3] is None:
+            print(f"hand over: refused, nothing moved: {rise[4] if rise else 'no answer from the planner'}", flush=True)
+            return False
+        sp = self.args.reject_speed
+        if not self.routine._ask(f"hand the box over to the {self.args.reject_side} at {sp:.2f} x speed"):
+            return False
+        self.routine.say("mismatch")
+        print(f"hand over: rise planned in {1000 * (time.time() - t_call):.0f} ms; the larger box at x {landing[0] * 100:+.0f} cm, "
+              f"y {landing[1] * 100:+.0f} cm", flush=True)
+        r = tr.Runner(self.robot, self.kin, sp, False)
+        r.q, r.holding = q_hold.copy(), True
+        try:
+            r.segment(Move("rise", rise[3], 0.0, holding=True))
+            carry = self._wait(("carry", tag), 10.0)
+            if carry is None or carry[3] is None:
+                # the box is up in the hands and the hand-over cannot go on: stop holding it (Enter after support)
+                raise RuntimeError(f"carry not planned: {carry[4] if carry else 'no answer from the planner'}")
+            segs = [Move("carry", carry[3], 0.0, holding=True)] + [Move(n, q, 0.0, hold=h, holding=hd) for n, q, h, hd in tail]
+            print("hand over (" + carry[4] + "): " + ", ".join(f"{s.name} {s.seconds / sp:.1f}s" for s in segs), flush=True)
+            for seg in segs:
+                r.segment(seg)
+        except (KeyboardInterrupt, Exception) as e:  # stopping here would let go of the box and the waist
+            print(f"hand over interrupted: {type(e).__name__} {e}", flush=True)
+            r.recover(q_ready)
+            raise KeyboardInterrupt
+        return True
+
+
+def make_hand_over_from_hold(args, robot, kin, routine):
+    return HandOverFromHold(args, robot, kin, routine)
+
+
+def prepare_pointer(pointer, table_z: float, q_ready) -> None:
+    """Pointer.prepare() takes about 30 s on the Jetson (three paths with collision checks) and gives the same plans every
+    time for the same table height, ready pose, reading spot, `point` settings and code: they are kept in
+    outputs/point_cache/ and read back on the next start (12/20: the robot waited 30 s at every start)."""
+    import hashlib
+    import json
+    import inspect
+    import pickle
+
+    import g1_box_flip.point_tag as PT
+
+    home = (float(CFG.primitives.show.home_x), 0.0)
+    key = hashlib.sha1(repr((round(float(table_z), 4), np.round(np.asarray(q_ready, float), 5).tolist(), home,
+                             json.dumps(CFG.raw["point"], sort_keys=True), inspect.getsource(PT))).encode()).hexdigest()[:16]
+    path = os.path.join(os.path.dirname(__file__), "..", "outputs", "point_cache", f"{key}.pkl")
+    if os.path.isfile(path):
+        try:
+            with open(path, "rb") as f:
+                pointer.ready_plans = pickle.load(f)
+            print("\n".join(p.report() for p, _ in pointer.ready_plans.values()) + f"\n(pointing plans from {os.path.relpath(path)})", flush=True)
+            return
+        except Exception as e:  # noqa: BLE001  an unreadable cache: plan again
+            print(f"pointing plans cache not read ({e}): planning", flush=True)
+    print("planning the pointing motions (about 30 s, once for this table height)", flush=True)
+    print("\n".join(pointer.prepare(home)), flush=True)
+    if pointer.ready_plans:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            pickle.dump(pointer.ready_plans, f)
+
+
+def hand_over_rejected(args, kin):
+    """The routine found labels that disagree: hand the box over with scripts/turn_release.py (PR #33). The routine has ended
+    (arms lowered, arm_sdk released); turn_release opens its own robot connection, finds the box with the depth camera, plans and
+    checks the whole motion, and asks before it moves (also with --yes: it has not run on the robot before 12/20)."""
+    import argparse as _ap
+
+    import turn_release as tr  # scripts/turn_release.py
+
+    ns = _ap.Namespace(cmd="run", side=args.reject_side, box=None, estimate=True, no_cups=not args.reject_cups, angle=CFG.release.angle,
+                       empty=False, speed=args.reject_speed, step=True, iface=args.iface, camera=args.camera, calib=args.calib,
+                       table_z=args.table_z)
+    print(f"labels disagree: handing the box over to the larger box on the {args.reject_side} (scripts/turn_release.py)", flush=True)
+    try:
+        tr.run(ns, kin, args.table_z)
+    except SystemExit as e:  # refused before anything moved, or declined at the question
+        print(f"hand over: {e}" if e.code not in (None, 0) else "hand over: not done", flush=True)
+
+
+def plan_points(args, kin, q_ready, estimate) -> list:
+    """Plans for `point`; leaves with a message when one is refused (nothing has moved)."""
+    from g1_box_flip.point_tag import Pointer, PointError
+
+    if args.box is not None:
+        box = args.box
+    elif args.dry_run:
+        box = (float(CFG.primitives.show.home_x), 0.0)
+    else:
+        est = estimate()
+        if not est.ok:
+            raise SystemExit(f"no box estimate: {est.reason}; put the box down or give --box X Y")
+        box = est.center[:2]
+    parts = ["P-303", "P-202", "P-101"] if args.part == "all" else [args.part]
+    try:
+        pointer = Pointer(kin, args.table_z, q_ready)
+        plans = [pointer.plan(p, box) for p in parts]
+    except PointError as e:
+        raise SystemExit(f"refused, nothing moved: {e}")
+    for p in plans:
+        print(p.report(), flush=True)
+    return plans
+
+
+def stream_steps(rec, step_fn, n_steps):
+    t_next = time.perf_counter()
+    for k in range(n_steps):
+        step_fn(k)
+        t_next = rate_sleep(t_next)
 
 
 class DryRobot:
@@ -161,6 +332,7 @@ def main():
     ap.add_argument("--table_z", type=float, default=-0.02, help="table top height in the pelvis frame [m]")
     ap.add_argument("--record", default=None, help="directory to save npz+mp4 episodes")
     ap.add_argument("--dry_run", action="store_true", help="no robot: check IK and timing only")
+    ap.add_argument("--no_voice", action="store_true", help="faces, point: no announcements on the robot's speaker")
     ap.add_argument("--yes", action="store_true", help="do not ask for confirmation before moving")
     ap.add_argument("--slow_rise", action="store_true",
                     help="raise and lower the arms with the old durations (3-4 s per move) instead of the quick ones (~1 s)")
@@ -198,6 +370,19 @@ def main():
     f.add_argument("--blind", action="store_true", help="four policy shows in a row without the depth box estimate (no camera calibration needed); needs --executor vla --vla_prims show")
     f.add_argument("--no_early_reject", action="store_true", help="look at all four faces even after two labels disagreed")
     f.add_argument("--footprint", type=float, nargs=2, default=None, help="box LX LY if known (organizers' spec)")
+    f.add_argument("--on_reject", choices=["set_aside", "hand_over"], default="set_aside",
+                   help="a box whose labels disagree: set_aside = slide it to the side of the table (default); hand_over = after the "
+                        "routine, scripts/turn_release.py (PR #33): both hands lift it, the waist turns 90 deg, it is let go into the "
+                        "larger box. Needs --reject_side and --calib; asks before it moves, also with --yes")
+    f.add_argument("--reject_side", choices=["left", "right"], default=None, help="where the larger box for rejected boxes stands, seen from the robot")
+    f.add_argument("--reject_speed", type=float, default=0.33, help="hand_over: fraction of the planned speed (docs/turn_release.md: 1/3 for the first trials)")
+    f.add_argument("--ocr_live", default=None, help="OCR servers for the reads while the box is held, comma separated (one frame each at a time, "
+                   "in parallel); default: the --server of --ocr_cmd")
+    f.add_argument("--reject_cups", action="store_true", help="hand_over: paper cups stand on the table (checked in the plan); default: none")
+    pt = sub.add_parser("point", help="point at one shipping tag without the label check (try-out of the last step of `faces`)")
+    pt.add_argument("--part", required=True, choices=["P-101", "P-202", "P-303", "all"])
+    pt.add_argument("--box", type=float, nargs=2, default=None, metavar=("X", "Y"),
+                    help="where the box stands; default: the depth camera (with --dry_run: the reading spot)")
     r = sub.add_parser("replay")
     r.add_argument("npz")
     p = sub.add_parser("policy")
@@ -213,6 +398,14 @@ def main():
     if args.hand_side:
         CFG.robot.hand_side = args.hand_side
 
+    if args.cmd == "faces" and args.on_reject == "hand_over":
+        if not args.reject_side:
+            raise SystemExit("--on_reject hand_over needs --reject_side left|right")
+        if not args.calib:
+            raise SystemExit("--on_reject hand_over needs --calib (the hand-over finds the box with the depth camera)")
+        if args.mode != "motion":
+            raise SystemExit("--on_reject hand_over needs --mode motion (the waist turns over rt/arm_sdk)")
+
     kin = G1ArmKinematics()
     K, T_cam = camera_model(args)
     cam = None
@@ -223,7 +416,8 @@ def main():
 
         hand = CFG.robot.hand
         robot = G1Arms(args.iface, mode=args.mode, dex3=hand == "dex3", gravity_ff=not args.no_gravity_ff,
-                       dex1_side=CFG.robot.hand_side if hand == "dex1" else None)
+                       dex1_side=CFG.robot.hand_side if hand == "dex1" else None,
+                       waist=args.cmd == "faces" and getattr(args, "on_reject", "") == "hand_over")
     if args.camera != "none" and not args.dry_run:
         from g1_box_flip.robot.camera import make_camera
 
@@ -298,7 +492,10 @@ def main():
             cam.close()
         return
     traj = None
-    if args.cmd == "expert":
+    if args.cmd == "point":
+        point_plans = plan_points(args, kin, q_ready, estimate)
+        instruction = "point at " + ", ".join(p.part_no for p in point_plans)
+    elif args.cmd == "expert":
         if args.box is not None:
             sz = np.array(args.size)
             est = BoxEstimate(True, np.array([args.box[0], args.box[1], args.table_z + sz[2] / 2]),
@@ -322,6 +519,15 @@ def main():
     else:
         instruction = f"label-check routine ({args.executor})"
 
+    pointer = None
+    if args.cmd == "faces" and args.ocr_cmd:  # an accepted box: point at its tag. Planned now, so that nobody waits later
+        from g1_box_flip.point_tag import Pointer, PointError
+
+        try:
+            pointer = Pointer(kin, args.table_z, q_ready)
+            prepare_pointer(pointer, args.table_z, q_ready)
+        except PointError as e:
+            print(f"no pointing at the tags: {e}", flush=True)
     if args.dry_run:
         print("dry run OK", flush=True)
         return
@@ -330,6 +536,11 @@ def main():
 
     from g1_box_flip.robot.rise import lower_from_ready, raise_to_ready
 
+    voice = None
+    if args.cmd in ("faces", "point") and not args.no_voice:
+        from g1_box_flip.robot.voice import Voice
+
+        voice = Voice(args.iface)
     robot.start()
     if not args.no_table_guard:
         g = robot.set_table_guard(args.table_z)
@@ -338,6 +549,19 @@ def main():
     robot.fold_thumbs()
     # hanging arms at a table 22 cm ahead: a straight move to ready takes the fingertips through the table edge
     q_rest = raise_to_ready(robot, kin, q_ready, args.table_z, slow=args.slow_rise)
+    if args.cmd == "point":
+        try:
+            for p in point_plans:
+                if args.yes or input(f"point at {p.part_no}? [Y/n] ").strip().lower() in ("", "y"):
+                    follow_point(robot, p, stream_steps, lambda: voice and voice.say(city_clip(p.part_no)))
+        except KeyboardInterrupt:
+            print("interrupted", flush=True)
+        finally:
+            lower_from_ready(robot, q_ready, q_rest, slow=args.slow_rise)
+            robot.stop()
+            if cam:
+                cam.close()
+        return
     client = None
     if args.cmd == "faces" and args.routine == "show":
         if "show" not in (args.vla_prims or []):
@@ -351,8 +575,14 @@ def main():
                                   out_dir=args.out, confirm=not args.yes, exec_steps=args.exec_steps,
                                   ocr_cmd=args.ocr_cmd, footprint=args.footprint, record=args.record, catalog=args.catalog,
                                   tags=args.tags, early_reject=not args.no_early_reject,
+                                  set_aside_on_reject=args.on_reject == "set_aside",
                                   recorder_cls=Recorder)
         routine.blind = bool(args.blind)
+        routine._pointer = pointer
+        routine.voice = voice
+        routine.ocr_live = args.ocr_live
+        if args.on_reject == "hand_over" and not args.dry_run:
+            routine.hand_over_cb = make_hand_over_from_hold(args, robot, kin, routine)
         try:
             faces = routine.run(args.routine)
             print("faces:", [f["face"] for f in faces], flush=True)
@@ -362,6 +592,8 @@ def main():
             lower_from_ready(robot, q_ready, q_rest, slow=args.slow_rise)
             robot.stop()
             cam.close()
+        if args.on_reject == "hand_over" and routine.decision and routine.decision["decision"] == "reject" and routine.acted != "hand_over":
+            hand_over_rejected(args, kin)  # rejected after the box was put down (the read after the show): grasp it again
         return
     rec = Recorder(args.record, instruction) if args.record else None
     t_next = time.perf_counter()

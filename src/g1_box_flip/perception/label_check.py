@@ -28,7 +28,8 @@ from __future__ import annotations
 
 import re
 
-OCR_MIN_SIDE = 720  # crops are upscaled to at least this many pixels on the short side for OCR
+OCR_MIN_SIDE = 520  # crops are upscaled to at least this many pixels on the short side for OCR (720 -> 520: 25% faster on the Jetson, same reads, 12/20)
+OCR_DET_SIDE = 544  # the detector's minimum input side (RapidOCR default 736)
 PX_PER_M = 4000  # rectified face crops: 4 px per mm
 NAME_SIM = 0.75  # two names (or a name and a catalog entry) are the same at this similarity
 NAME_MIN, NAME_MARGIN = 0.45, 0.2  # ... or a catalog entry this similar and this far ahead of the next
@@ -196,7 +197,8 @@ def make_ocr():
         # use_cls off: the text-line direction classifier turns some upright kana lines upside down
         # ('品名：りんごジュース' read as 'と-Ek2YG:', every time, 12/18); the face crops are upright.
         return RapidOCR(params={"Global.use_cls": False, "Rec.engine_type": EngineType.ONNXRUNTIME, "Rec.lang_type": "ch",
-                                "Rec.ocr_version": OCRVersion.PPOCRV5, "Rec.model_type": ModelType.MOBILE})
+                                "Rec.ocr_version": OCRVersion.PPOCRV5, "Rec.model_type": ModelType.MOBILE,
+                                "Det.limit_side_len": OCR_DET_SIDE})
     except ImportError:
         from rapidocr_onnxruntime import RapidOCR
 
@@ -287,6 +289,14 @@ def parse_fields(lines: list[tuple[str, float, float, float]]) -> dict:
         # short garbled key is still the quantity
         for t, c in rest_lines:
             m = re.fullmatch(r"\D{0,3}?(\d{1,4})\s*(袋|個|枚|本|箱|点)", t.replace(" ", ""))
+            if m and "-" not in t:
+                out["quantity"], conf["quantity"] = m.group(1), c
+                break
+    if out["quantity"] is None:
+        # the counter itself misread (12/20, robot: '20袋' -> '20楼', '20俊'): a number of up to 3 digits followed by one
+        # or two non-digit, non-Latin characters, on a line with no dash and no other digits, is the quantity
+        for t, c in rest_lines:
+            m = re.fullmatch(r"(\d{1,3})([^\dA-Za-z\-\s]{1,2})", t.replace(" ", ""))
             if m and "-" not in t:
                 out["quantity"], conf["quantity"] = m.group(1), c
                 break
@@ -483,6 +493,102 @@ def _without_garbled_part_no(read: dict) -> dict:
     return {**read, "part_no": None}
 
 
+QUANTITIES = (5, 10, 12, 20, 24, 30, 40, 50, 100)  # what labels print (configs/catalog.yaml, sim/text_labels.py): a read that is one of these stays
+
+
+def _edits(a: str, b: str) -> int:
+    """Levenshtein distance."""
+    prev = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        cur = [i]
+        for j, y in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[-1] + 1, prev[j - 1] + (x != y)))
+        prev = cur
+    return prev[-1]
+
+
+PART_SNAP = 2  # a 品番 read this many characters off the nearest catalog product is that product
+
+
+def product_key(part_no: str | None, catalog: dict | None) -> str:
+    """part_key of a read 品番, snapped to the catalog's product it is closest to (P-181, P-1O1, P-190 -> P-101) when that
+    product is within PART_SNAP characters and strictly closer than every other one. The labels carry only the catalog's
+    products (the user's, 12/20), so a read that is not one is the reader's mistake; two different products read exactly
+    stay different (P-101 / P-202)."""
+    k = part_key(part_no)
+    if not k or not catalog or not catalog["products"]:
+        return k
+    keys = [part_key(p["part_no"]) for p in catalog["products"]]
+    if k in keys or k in {part_key(d["part_no"]) for d in catalog.get("decoys", [])}:
+        return k  # a product, or a listed decoy read exactly (P-110): a different 品番, not a misread
+    d = sorted((_edits(k, c), c) for c in keys)
+    if d[0][0] <= PART_SNAP and (len(d) == 1 or d[1][0] > d[0][0]):
+        return d[0][1]
+    return k
+
+
+def complete_read(r: dict, catalog: dict | None) -> dict:
+    """A label read with what it lacks filled in from the catalog: with the 品番 missing or garbled, the product whose 品名
+    or 数量 the read shows (when exactly one does); with the product known, a missing 品名 / 数量. Filled fields are listed
+    in "completed". Values that were read are never replaced, so this cannot make labels agree that disagree."""
+    if not catalog or not catalog["products"] or not r.get("has_label"):
+        return r
+    prods = catalog["products"]
+    r = _without_garbled_part_no(r)  # "P-2": too short to be a 品番, as good as not read
+    prod = next((p for p in prods if part_key(p["part_no"]) == product_key(r.get("part_no"), catalog)), None) if r.get("part_no") else None
+    done = []
+    if prod is None and not r.get("part_no"):  # a 品番 that was read (even one that is no product) is never replaced
+        n = match_name(r.get("name"), catalog)
+        cand = [p for p in prods if p.get("names") and p["names"][0] == n] if n else []
+        if len(cand) != 1 and r.get("quantity") is not None:
+            cand = [p for p in prods if p.get("quantity") is not None and int(p["quantity"]) == int(r["quantity"])]
+            if len(cand) != 1:  # 20袋 read as 206: the catalog's quantity plus one digit
+                cand = [p for p in prods if p.get("quantity") is not None and str(int(r["quantity"])).startswith(str(int(p["quantity"])))
+                        and len(str(int(r["quantity"]))) == len(str(int(p["quantity"]))) + 1 and int(r["quantity"]) not in QUANTITIES]
+        if len(cand) == 1:
+            prod = cand[0]
+            r = {**r, "part_no": prod["part_no"]}
+            done.append("part_no")
+    if prod is None:
+        return r
+    if not r.get("name") and prod.get("names"):
+        r, done = {**r, "name": prod["names"][0]}, done + ["name"]
+    if r.get("quantity") is None and prod.get("quantity") is not None:
+        r, done = {**r, "quantity": int(prod["quantity"])}, done + ["quantity"]
+    return {**r, "completed": done} if done else r
+
+
+def printed_quantity(q) -> int | None:
+    """A quantity read with the counter taken for digits (12/20, robot: '20袋' -> 208, 2047, 206) back to what labels print:
+    a read that is a printed quantity stays; otherwise its first two digits, then its first digit, when those are one."""
+    if q is None:
+        return None
+    q = int(q)
+    if q in QUANTITIES:
+        return q
+    for n in (2, 1):
+        if len(str(q)) > n and int(str(q)[:n]) in QUANTITIES:
+            return int(str(q)[:n])
+    return q
+
+
+def catalog_quantity(r: dict, catalog: dict | None) -> int | None:
+    """The 数量 of a read, with the unit glyph's misread undone: the label prints '20袋' and OCR gives '206' / '208' / '200'
+    (12/20, robot: the counter read as a digit, the same on the frames of one face, so voting does not remove it). When the
+    read is the catalog's quantity for this 品番 plus one more digit, and that number is not itself a quantity labels print
+    (100 on a product of 10 is a real disagreement), it is the catalog's quantity. Anything else is returned as read."""
+    q = r.get("quantity")
+    if q is None or not catalog or not r.get("part_no"):
+        return q
+    p = next((p for p in catalog["products"] if part_key(p["part_no"]) == product_key(r["part_no"], catalog)), None)
+    q0 = (p or {}).get("quantity")
+    if q0 is None or int(q) == int(q0):
+        return q
+    if int(q) not in QUANTITIES and len(str(int(q))) == len(str(int(q0))) + 1 and str(int(q)).startswith(str(int(q0))):
+        return int(q0)
+    return q
+
+
 def decide(reads: dict, n_faces: int = 4, catalog: dict | None = None,
            compare: tuple[str, ...] = ("part_no", "name", "quantity")) -> dict:
     """reads: side face name -> read_label() result, one entry per side face looked at (faces without
@@ -490,19 +596,19 @@ def decide(reads: dict, n_faces: int = 4, catalog: dict | None = None,
     def out(decision, why, part_no=None, tag=None):
         return {"decision": decision, "part_no": part_no, "tag": tag, "why": why}
 
-    labels = {f: _without_garbled_part_no(r) for f, r in sorted(reads.items()) if r.get("has_label")}
+    labels = {f: complete_read(_without_garbled_part_no(r), catalog) for f, r in sorted(reads.items()) if r.get("has_label")}
     # a catalog built from scanned tags knows the 品番 but no 品名: names are then compared pairwise
     named = bool(catalog) and any(p.get("names") for p in catalog["products"] + catalog["decoys"])
     seen = {}
     for f, r in labels.items():  # every value of every field, and the faces it was read on
         if "part_no" in compare and r.get("part_no"):
-            seen.setdefault("品番", {}).setdefault(part_key(r["part_no"]), []).append(f)
+            seen.setdefault("品番", {}).setdefault(product_key(r["part_no"], catalog), []).append(f)
         if "name" in compare and r.get("name"):
             n = match_name(r["name"], catalog) if named else None
             if n is not None:
                 seen.setdefault("品名", {}).setdefault(n, []).append(f)
         if "quantity" in compare and r.get("quantity") is not None:
-            seen.setdefault("数量", {}).setdefault(int(r["quantity"]), []).append(f)
+            seen.setdefault("数量", {}).setdefault(int(printed_quantity(catalog_quantity(r, catalog))), []).append(f)
     for field, vals in seen.items():
         if len(vals) > 1:
             return out("reject", f"labels differ in {field}: " + "; ".join(f"{k} on {v}" for k, v in vals.items()))

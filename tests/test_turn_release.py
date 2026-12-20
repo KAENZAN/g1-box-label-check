@@ -194,3 +194,24 @@ def test_something_that_does_not_measure_like_the_box_is_refused(monkeypatch, tm
     else:
         with pytest.raises(SystemExit, match="measures"):
             script.box_from_camera(args, -0.048)
+
+
+def test_hand_over_from_a_hold():
+    """plan_from_hold: from the hold (fingertips on the box, here the plan's own carry pose moved 3 cm down and 2 cm right)
+    to the start of the turn; refused when the hands are open."""
+    import numpy as np
+
+    from g1_box_flip.kinematics import G1ArmKinematics
+    from g1_box_flip.turn_release import AttachError, plan_from_hold, plan_tail, tips_of
+
+    kin = G1ArmKinematics()
+    tail = plan_tail("left", kin, -0.073)
+    q_lift = tail["lift"].q[-1]
+    segs = plan_from_hold(tail, kin, q_lift)
+    assert [s.name for s in segs] == ["carry"] and np.abs(segs[-1].q[-1] - tail["lift"].q[-1]).max() < 1e-9
+    t0, t1 = tips_of(kin, segs[0].q[0, :14]), tips_of(kin, segs[0].q[-1, :14])
+    assert abs(np.linalg.norm(t0[0] - t0[1]) - np.linalg.norm(t1[0] - t1[1])) < 0.004  # the grip does not loosen
+    q_open = tail["open"].q[-1].copy()
+    q_open[14] = 0.0
+    with pytest.raises(AttachError, match="do not hold"):
+        plan_from_hold(tail, kin, q_open)

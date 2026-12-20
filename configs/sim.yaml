@@ -124,6 +124,7 @@ primitives:
     turn_out_extra_deg: 12.0     # scripted routine only: added to turn_out_deg, scaled with the table height (robot/routine.show_turn_out). Sim 12/20, venue height (table 7.3 +- 1.2 cm below the pelvis), with grip_table_ref and routine_rest_back: 8/8 boxes
     late_start: 0.08             # scripted routine: largest tracking error of ONE hand during the turn in that the planner accepts [m]
     grip_table_ref: -0.048       # scripted routine: table height vs the pelvis [m] at which the hands pinch at grip_up; on a lower table they pinch that much higher on the faces (at most grip_table_max). Sim 12/20: needed at venue height, the left hand could not reach the box otherwise
+    smooth_steps: 0.0            # scripted routine: smooth the planned joint path (Gaussian sigma [control steps], 0 = off)
     routine_rest_back: 0.02      # scripted routine only (the demonstrations use rest_back): the turn out slides the box this far toward the robot [m]
     grip_table_max: 0.035        # ... but never more than this above grip_up [m] (box 12.5 cm high)
     zone_x: [0.27, 0.375]        # a grasp is only planned with the box centre inside this zone (pelvis frame) [m];
@@ -242,11 +243,35 @@ attach:
   # The left rubber hand holds the tag (and the 60 g box) down while the right hand lets go. depth: below the top of
   # a 4 mm stack of card and dots; with 0 it does not touch a thinner one, and the gripper drags the tag out (sim: 23 mm).
   tack: {enabled: true, yaw: -75, pitch: 35, roll: -45, tip: [0.128, -0.035, 0.0], offset: [0.01, 0.03], depth: 0.003}
+  # The tag lying loose on an upturned cup (tag_layout.py) instead of standing in one; placing and pressing as above.
+  # overhang: the free short edge beyond the top of the cup (5 cm across): at 45 mm the tag falls off.
+  # leave: up = lifted off the cup, test_lift first; along = pulled out along its length. pads: least room between the
+  # tag's free end and the nearer open finger while the hand moves in.
+  flat: {overhang: 0.03, depth: 0.012, open_mm: 40, leave: up, test_lift: 0.015, pads: 0.010,
+         # left hand: here the fingertip is the lowest point of the hand. With the angles of `tack` above the roots of the
+         # fingers are 28 mm lower: they meet the box first and the fingertip hangs 2 cm above the tag (sim 12/20).
+         tack: {yaw: -75, pitch: 30, roll: 75, tip: [0.125, -0.046, -0.015], depth: 0.003},
+         # The left hand also presses the middle, where the hook-and-loop dots are (it holds the tag 2.5-3.2 cm beside
+         # them), instead of the closed gripper: 3 s shorter. null: the gripper presses, with `press` above.
+         # depth 10 mm: about 10 N in sim, as much as the gripper gave; with the 3 mm of `tack` it was 0.3 N. The arms of
+         # the robot are softer than in sim (kp 80 against 600): check the force there.
+         left_press: {depth: 0.010, hold: 0.5, hop: 0.015}}
   bias: [0.0, 0.0]               # correction added to the place and press points [m], from measured errors
   open_mm: {pick: 12, release: 12}                    # total finger opening beyond closed
   limits: {pos: 0.003, rot: 3.0, body: 0.03, arms: 0.02, obstacle: 0.003, rim: 0.001}  # a plan outside these is refused
   # Dex1 motor angle per mm of total opening (5.4 rad = open, 89 mm in the model). CHECK on the real gripper.
   gripper_rad_per_mm: 0.0607
+
+# Pointing at the matching shipping tag after the label check (point_tag.py, docs/point_tag.md). The three tags lie flat
+# on the table on an arc around the pelvis axis; seen from the robot, left to right: P-303, P-202, P-101.
+point:
+  distance: 0.50                 # pelvis axis to the middle of each tag [m]
+  angles: {P-303: 20.0, P-202: 0.0, P-101: -20.0}  # by the 品番 on the tag; left = positive [deg]
+  city_clips: {P-101: tokyo, P-202: osaka, P-303: fukuoka}  # said while the finger is at the tag: assets/voice/*.wav
+  hold_s: 3.0                    # how long the finger stays on the tag [s]: as long as the city is being said
+  joint_speed: 1.5               # fastest joint on the way [rad/s]
+  box_shift: 0.02                # planned before the robot moves with this much more room to the box: it may shift this far in the shows [m]
+  limits: {body: 0.02, arms: 0.02, table: 0.02, box: 0.025}  # smallest distances allowed on the whole path [m]
 
 # Handing the box over (turn_release.py, docs/turn_release.md): both hands pinch it, lift it, the waist turns 90 deg to
 # the left or right and the hands let go above a larger box that stands there (not looked for: its place is fixed).

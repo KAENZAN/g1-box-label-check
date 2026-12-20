@@ -33,6 +33,7 @@ import torch
 
 from g1_box_flip.kinematics import NOMINAL_ARM_Q, quat_xyzw_to_mat
 from g1_box_flip.perception.box_pose import BoxEstimate, estimate_box
+from g1_box_flip.perception.show_frames import NEAR_USABLE_DEG, FrameBank, box_yaw_from_palms, merge_reads, read_score, visible_face_quads
 from g1_box_flip.sim.constants import (
     INSTRUCTIONS,
     NEAR_ZONE,
@@ -201,6 +202,19 @@ def _body_clearance(kin, traj):
     return m
 
 
+def smooth_traj(traj: np.ndarray, sigma: float) -> np.ndarray:
+    """(N, joints) trajectory through a Gaussian of `sigma` control steps, forward and back in time at once (no lag).
+    The first and last rows are kept. A new array."""
+    if sigma <= 0 or len(traj) < 3:
+        return np.array(traj, dtype=np.float64)
+    r = int(math.ceil(3 * sigma))
+    w = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+    w /= w.sum()
+    # point reflection at both ends: the end rows come out unchanged
+    padded = np.pad(np.asarray(traj, np.float64), ((r, r), (0, 0)), mode="reflect", reflect_type="odd")
+    return np.stack([np.convolve(padded[:, j], w, mode="valid") for j in range(padded.shape[1])], axis=1)
+
+
 def plan_show(est: BoxEstimate, table_z: float, kin, q_start, turn_in: float, turn_out: float, read: bool = True,
               read_x: float | None = None, timeline=None, check_zone: bool = True, **kw):
     """Joint targets for one "show the face" primitive on the estimated box (sim/show_expert.py): turn it
@@ -276,6 +290,9 @@ def plan_show(est: BoxEstimate, table_z: float, kin, q_start, turn_in: float, tu
             elif 3 < phase < plan.ret_ph - 1:
                 worst = max(worst, float(res_now.max())) if np.isfinite(res_now).all() else math.inf
             traj.append(q[0].copy())
+        sigma = float(CFG.raw["primitives"]["show"].get("smooth_steps", 0.0))
+        if sigma > 0:
+            traj = list(smooth_traj(np.array(traj), sigma))
         if not _turn_in_ok(turn_in_peaks):
             last = f"show: turn-in palm errors {turn_in_peaks * 100} cm with read_x {rx}"
             continue
@@ -350,30 +367,194 @@ def plan_gather(est: BoxEstimate, table_z: float, kin, q_start, timeline=None, *
     return traj
 
 
-def plan_point(kin, table_z: float, q_ready, xy, height: float = 0.06):
-    """Arm joints with the gripper arm's fingertips `height` above the table at xy, pointing down
-    (pitch 75 or 60 deg, the hand yaw that reaches best). None when farther than 2 cm off."""
-    from g1_box_flip.hands import hand_pair
-    from g1_box_flip.sim.yaw_expert import quat_from_euler_xyz
+def city_clip(part_no: str) -> str | None:
+    """The voice clip with the city of this 品番's tag (configs/sim.yaml `point.city_clips`), None without one."""
+    from g1_box_flip.perception.label_check import part_key
 
-    arm = 0 if CFG.robot.hand_side == "left" else 1
-    g = hand_pair()[arm]
-    rp, rq = ready_pose(table_z)
-    P0, R0 = rp[0].numpy().astype(np.float64), quat_xyzw_to_mat(rq[0].numpy().astype(np.float64))
-    target, best = np.array([xy[0], xy[1], table_z + height]), (0.02, None)
-    for pd in (75.0, 60.0):
-        for yd in (-60.0, -30.0, 0.0, 30.0, 60.0):
-            qu = quat_from_euler_xyz(torch.zeros(1), torch.tensor([math.radians(pd)]), torch.tensor([math.radians(yd)]))[0]
-            Rm = quat_xyzw_to_mat(qu.numpy().astype(np.float64))
-            palm = target - Rm[:, 0] * g.tip_reach
-            P, R = P0.copy(), R0.copy()
-            P[arm], R[arm] = palm, Rm
-            q, _ = kin.solve(P, R, np.asarray(q_ready, np.float64), iters=300)
-            M = kin.palm_poses(q)[arm]
-            e = float(np.linalg.norm(M.translation - palm)) + 0.1 * float(np.linalg.norm(pin.log3(Rm @ M.rotation.T)))
-            if e < best[0]:
-                best = (e, q)
-    return best[1]
+    return {part_key(k): v for k, v in CFG.raw["point"]["city_clips"].items()}.get(part_key(part_no))
+
+
+def follow_point(robot, plan, stream, at_tag=None):
+    """Run a PointPlan: out, hold, back on the same path. It starts in the ready pose, where every show (and raise_to_ready)
+    ends, so the hand goes on without a stop. Ctrl-C goes back on that path too (a straight move to the
+    ready pose could sweep the hand through the box) and is raised again afterwards.
+    at_tag: called once when the finger is at the tag."""
+    at = 0
+
+    def out(k):
+        nonlocal at
+        at = k
+        robot.set_arm_target(plan.path[k])
+
+    stopped = None
+    try:
+        stream(None, out, len(plan.path))
+        if at_tag is not None:
+            at_tag()
+        stream(None, lambda k: robot.set_arm_target(plan.path[-1]), int(float(CFG.point.hold_s) * FPS))
+    except KeyboardInterrupt as e:
+        stopped = e
+        print("stopped: the hand goes back the way it came", flush=True)
+    back = plan.path[at::-1]
+    stream(None, lambda k: robot.set_arm_target(back[k]), len(back))
+    if stopped is not None:
+        raise stopped
+
+
+# Reading while the policy holds the box (12/20): the labels may disagree before the box is put down. Then the routine stops
+# the policy and hands the box over from the hands (robot_run --on_reject hand_over) instead of putting it down, letting go,
+# and grasping it again (the turn out leaves the box 35-45 deg turned at x 0.35, where the hand-over's grasp is out of reach).
+LIVE_START = 45      # steps after the arms leave ready: the box is up (the hold starts ~40-55 on the 12/20 recordings)
+LIVE_GAP = 3         # steps between two reads started: the next read starts as soon as the server is free (12/20: one read
+                     # 0.5-0.8 s from the control loop, 0.21 s in the server; two servers on the Jetson: 0.32 s each, no gain)
+LIVE_MAX = 8         # reads per show
+LIVE_AGREE = 2       # reads that agree on this face's 品番 before it may reject (and more than half of the reads with a 品番)
+LIVE_OFF_MAX = 0.012  # hands this level at most [m] (palm x difference minus the bias): the face is square to the camera
+LIVE_TIMEOUT_S = 3.0
+
+
+def ocr_server_read(url: str, paths: list[str], timeout_s: float = LIVE_TIMEOUT_S) -> dict:
+    """path -> read_label() result through the resident OCR server (scripts/ocr_server.py). Own socket per call: safe
+    from a thread. {} when the server does not answer in time."""
+    import zmq
+
+    ctx = zmq.Context.instance()
+    sock = ctx.socket(zmq.REQ)
+    sock.setsockopt(zmq.LINGER, 0)
+    try:
+        sock.connect(url)
+        sock.send_json({"paths": paths})
+        if not sock.poll(int(timeout_s * 1000)):
+            return {}
+        rep = sock.recv_json()
+    finally:
+        sock.close()
+    out = {}
+    for line in rep.get("lines") or []:
+        j = json.loads(line) if isinstance(line, str) else line
+        out[j.get("image")] = j
+    return out
+
+
+class LiveJudge:
+    """During one policy show: reads the face in view on level frames through the OCR server in a thread (the control
+    loop never waits), merges the reads (perception/show_frames.merge_reads), and sets `reject` (the reason) once the
+    labels disagree with the faces read before, or on this label itself (品番 vs 品名), with LIVE_AGREE reads agreeing on
+    this face's 品番. One misread cannot throw a box away."""
+
+    def __init__(self, url, name, prior, catalog, out_dir, K, T, reader=None):
+        """url: one OCR server or several (list, or comma separated): each reads one frame at a time, in parallel."""
+        import threading
+
+        self.urls = [u for u in (url.split(",") if isinstance(url, str) else url) if u]
+        self.name, self.prior, self.catalog, self.out_dir = name, dict(prior), catalog, out_dir
+        self.K, self.T = np.asarray(K, float), np.asarray(T, float)
+        self.reader = reader or ocr_server_read
+        self.reads, self.reject, self.read, self.last_k, self.log = [], None, None, -10 ** 6, []
+        self.threads = {u: None for u in self.urls}
+        self.started, self.lock = 0, threading.Lock()
+
+    def busy(self) -> bool:
+        return any(t is not None and t.is_alive() for t in self.threads.values())
+
+    def offer(self, k: int, rgb, hires, quad, block: bool = False):
+        import threading
+
+        if self.reject or self.started >= LIVE_MAX or k - self.last_k < LIVE_GAP:
+            return
+        free = next((u for u, t in self.threads.items() if t is None or not t.is_alive()), None)
+        if free is None:
+            return
+        self.last_k, self.started = k, self.started + 1
+        src = hires if hires is not None else rgb
+        K = self.K.copy()
+        K[:2] *= src.shape[1] / rgb.shape[1]
+        t = threading.Thread(target=self._read, args=(k, src.copy(), K, quad, free), daemon=True)
+        self.threads[free] = t
+        t.start()
+        if block:
+            t.join()
+
+    def _read(self, k, src, K, quad, url=None):
+        from PIL import Image
+
+        from g1_box_flip.perception.label_check import decide, quad_crop
+
+        t0 = time.perf_counter()
+        try:
+            img = quad_crop(src, K, self.T, *quad, margin=0.03)
+            if img is None:
+                return
+            path = os.path.join(self.out_dir, f"{self.name}_live{k}.png")
+            Image.fromarray(img).save(path, compress_level=1)  # level 6 (default) took ~0.2 s of the 0.5-0.8 s per read
+            r = self.reader(url or self.urls[0], [path]).get(path)
+        except Exception as e:  # never let a read stop the show
+            self.log.append({"k": k, "error": repr(e)})
+            return
+        with self.lock:  # reads finish in any order, from several threads
+            ms = round(1000 * (time.perf_counter() - t0))
+            self.log.append({"k": k, "ms": ms, "server": url, "read": None if r is None else
+                             {f: r.get(f) for f in ("has_label", "part_no", "name", "quantity")}})
+            what = "no answer" if r is None else (f"品番 {r.get('part_no')} / 品名 {r.get('name')} / 数量 {r.get('quantity')}" if r.get("has_label") else "no label")
+            print(f"  live read {self.name} #{len(self.log)} (frame {k}, {ms} ms): {what}", flush=True)
+            if not r or self.reject:
+                return
+            self.reads.append(r)
+            m = merge_reads(self.reads)
+            with_part = sum(1 for x in self.reads if x.get("has_label") and x.get("part_no"))
+            if not m or not m.get("has_label") or m.get("votes", 0) < LIVE_AGREE or 2 * m["votes"] <= with_part:
+                return
+            d = decide({**self.prior, self.name: m}, n_faces=4, catalog=self.catalog)
+            if d["decision"] == "reject":
+                self.read, self.reject = m, d["why"]
+
+
+def _accept_on_part_digits(reads: dict, catalog: dict | None) -> dict | None:
+    """The user's rule (12/20): when every face whose 品番 could be read shows the same three digits, point at that tag.
+    decide() said "unsure" (a face not read, a label without a readable 品番, fewer than four faces): those faces are left
+    out; a disagreement found by decide() (品番, 品名, 数量) stays a reject. The 品番 are compared as product_key() makes
+    them (P-30J, P-3O3 -> P-303). None when no face has a 品番 of a catalog product, or the faces differ."""
+    import re
+
+    from g1_box_flip.perception.label_check import _without_garbled_part_no, product_key
+
+    if not catalog or not catalog.get("products"):
+        return None
+    prods = {product_key(p["part_no"], catalog): p for p in catalog["products"]}
+    keys = {}
+    for f, r in reads.items():
+        if not r or not r.get("has_label") or f.startswith("adj:"):
+            continue
+        pn = _without_garbled_part_no(r).get("part_no")
+        if pn:
+            keys.setdefault(product_key(pn, catalog), []).append(f)
+    if len(keys) != 1:
+        return None
+    (key, faces), = keys.items()
+    if key not in prods or len(re.sub(r"\D", "", key)) != 3:
+        return None
+    p = prods[key]
+    return {"decision": "accept", "part_no": p["part_no"], "tag": p.get("tag"),
+            "why": f"品番 {p['part_no']} on every face where it was read ({', '.join(faces)}); the others not read"}
+
+
+BOX_SIDE_RANGE = (0.09, 0.17)  # [m] a side of the boxes judged (12.5 cm cubes): an estimate outside this is something else
+BOX_HEIGHT_RANGE = (0.08, 0.18)
+
+
+def _sane_box(est: BoxEstimate) -> BoxEstimate:
+    """est, or not ok when what was found does not measure like a box (12/20 robot: 3 x 5 x 2 cm at x 0.67 m after a show was
+    taken for the box; its footprint was then remembered and the next estimates used it, the routine planned to a place
+    out of reach and stopped). The routine then goes on as with no box seen."""
+    if not est.ok:
+        return est
+    lo, hi = BOX_SIDE_RANGE
+    if "truncated" in (est.reason or ""):  # the near edge out of view: one side may be short
+        lo = 0.06
+    if min(est.size[:2]) < lo or max(est.size[:2]) > hi or not BOX_HEIGHT_RANGE[0] <= est.size[2] <= BOX_HEIGHT_RANGE[1]:
+        return BoxEstimate(False, est.center, est.yaw, est.size, est.table_z, est.n_points,
+                           f"not the box: {np.round(np.asarray(est.size) * 100, 1).tolist()} cm")
+    return est
 
 
 class LabelCheckRoutine:
@@ -381,7 +562,7 @@ class LabelCheckRoutine:
                  client=None, out_dir: str = "outputs/robot_faces", confirm: bool = True, exec_steps: int | None = None,
                  ocr_cmd: str | None = None, footprint=None, record: str | None = None, recorder_cls=None,
                  vla_prims=None, guard_every: int = 10, catalog: str | None = None, tags: str | None = None,
-                 early_reject: bool = False, act_on_decision: bool = True):
+                 early_reject: bool = False, act_on_decision: bool = True, set_aside_on_reject: bool = True):
         self.robot, self.cam, self.kin = robot, cam, kin
         self.table_z, self.T, self.K = table_z, T_base_cam, K
         self.executor, self.client, self.exec_steps = executor, client, exec_steps
@@ -400,7 +581,12 @@ class LabelCheckRoutine:
             self.catalog = tags_to_catalog(self.tags, load_catalog(catalog) if catalog else None)
             print("tags: " + ", ".join(f"{p['tag']['id']} {p['part_no']} -> {p['tag']['destination']}" for p in self.catalog["products"]),
                   flush=True)
-        self.act_on_decision, self.acted = act_on_decision, None  # show routine: set a rejected box aside / point at the tag
+        self.act_on_decision, self.acted = act_on_decision, None
+        self._pointer = None  # point_tag.Pointer, made when the first box is accepted
+        self.set_aside_on_reject = set_aside_on_reject
+        # set_aside_on_reject False: robot_run --on_reject hand_over takes a rejected box instead. hand_over_cb(q_hold15) -> bool:
+        # hands a box whose labels disagree over from the hands, during the policy show (LiveJudge)
+        self.hand_over_cb, self.handed_over, self._live = None, None, None
         self.early_reject = early_reject  # stop turning the box once two labels disagree
         rpos, rquat = ready_pose(table_z)
         self.q_ready, _ = ik(kin, rpos, rquat, NOMINAL_ARM_Q, iters=300, body=False)
@@ -412,11 +598,12 @@ class LabelCheckRoutine:
         rgb, depth = self.cam.read_rgbd()
         est = estimate_box(depth, self.K, self.T, known_footprint=self.footprint)
         for _ in range(2):  # a bad depth frame (noise, an arm still settling): look again before giving up
-            if est.ok:
+            if _sane_box(est).ok:
                 break
             time.sleep(0.15)
             rgb, depth = self.cam.read_rgbd()
             est = estimate_box(depth, self.K, self.T, known_footprint=self.footprint)
+        est = _sane_box(est)
         if est.ok and "truncated" not in est.reason:
             self.footprint = (float(est.size[0]), float(est.size[1]))  # full view: remember the footprint
         self.log.append({"t": time.time(), "tag": tag, **{k: (v.tolist() if isinstance(v, np.ndarray) else v)
@@ -504,8 +691,9 @@ class LabelCheckRoutine:
         def step(k):
             img = self.cam.read()
             state = self.robot.arm_q()
-            q = ex.step(state, img)
+            q = st["ex"].step(state, img)
             self.robot.set_arm_target(q)
+            st["q_cmd"] = np.asarray(q, np.float64).copy()
             if rec:
                 rec.add(img, state, q)
             if self.guard_every and k and k % self.guard_every == 0:
@@ -561,7 +749,7 @@ class LabelCheckRoutine:
             self.log.append({"primitive": prim, "executor": "expert-fallback", "ok": ok})
         return after
 
-    def capture(self, name: str, rgb: np.ndarray, est: BoxEstimate | None = None, quad=None, hires=None) -> dict:
+    def capture(self, name: str, rgb: np.ndarray, est: BoxEstimate | None = None, quad=None, hires=None, frames=None) -> dict:
         """Save the view; with an OCR command, read the label. With a box estimate the near face is cut
         out of the hi-res frame and rectified first (perception/label_check.face_crops), so only the box
         is read (not the tags on the table) and each read belongs to a face."""
@@ -612,7 +800,96 @@ class LabelCheckRoutine:
             print(f"OCR {name}: " + "; ".join(
                 f"{f}: " + (f"品名 {r.get('name')} / 品番 {r.get('part_no')} / 数量 {r.get('quantity')}" if r.get("has_label") else "no label")
                 for f, r in reads.items()), flush=True)
+            if frames:
+                self._read_key_frames(name, out, frames)
         return out
+
+    def _make_live(self, name: str, faces: list[dict]):
+        """The live judge for the next policy show, or None: needs the hand-over (hand_over_cb) and the OCR server
+        (--ocr_cmd with --server URL)."""
+        if getattr(self, "hand_over_cb", None) is None or not self.ocr_cmd:
+            return None
+        parts = self.ocr_cmd.split()
+        url = getattr(self, "ocr_live", None) or (parts[parts.index("--server") + 1] if "--server" in parts[:-1] else None)
+        if not url:
+            return None
+        return LiveJudge(url, name, self.label_reads(faces) if faces else {}, self.catalog, self.out_dir, self.K, self.T)
+
+    def _pop_show_frames(self):
+        """The key frames of the last policy show (once), or None (scripted shows keep none)."""
+        fr, self._show_frames = getattr(self, "_show_frames", None), None
+        return fr
+
+    def _run_ocr(self, paths: list[str]) -> dict:
+        """path -> read_label() result for the images, through the OCR command (one call)."""
+        r = subprocess.run(self.ocr_cmd.split() + paths, capture_output=True, text=True, timeout=180)
+        reads = {}
+        for line in r.stdout.splitlines():
+            try:
+                j = json.loads(line)
+            except ValueError:
+                continue
+            reads[j.get("image")] = j
+        return reads
+
+    def _read_key_frames(self, name: str, out: dict, frames: list[dict]) -> None:
+        """Read more of the frames kept during the show (perception/show_frames.py).
+        - When the read of the face is missing or incomplete: its near face on up to KEY_NEAR_MAX other frames (the level
+          frames first); the reads are merged (the part number most agree on, then the most complete).
+        - Always: the faces beside it on the oblique frame with two faces in view (the face the next show brings round,
+          seen at an angle), kept in out["reads_adj"] with the box and face name the label prints in its header line."""
+        from PIL import Image
+
+        from g1_box_flip.perception.label_check import quad_crop
+
+        near = out.get("reads", {}).get("near")
+        complete = bool(near and near.get("has_label") and near.get("part_no") and near.get("name") and near.get("quantity") is not None)
+        jobs = []  # (frame, quad)
+        if not complete:
+            level = sorted((f for f in frames if f["kind"] == "level"), key=lambda f: abs(f["alpha"]))
+            rest = sorted((f for f in frames if f["kind"] != "level" and abs(math.degrees(f["alpha"])) <= NEAR_USABLE_DEG), key=lambda f: abs(f["alpha"]))
+            for f in (level + rest)[:KEY_NEAR_MAX]:
+                q = next((q for q in f["quads"] if q["slot"] == "near"), None)
+                if q is not None:
+                    jobs.append((f, q))
+        two = [f for f in frames if f["kind"] == "oblique" and any(q["slot"].startswith("adj") and q["cos"] >= KEY_ADJ_MIN_COS for q in f["quads"])]
+        if two:
+            f = min(two, key=lambda f: f["speed"])
+            jobs += [(f, q) for q in f["quads"] if q["slot"].startswith("adj") and q["cos"] >= KEY_ADJ_MIN_COS]
+        if not jobs:
+            return
+        paths = {}
+        for f, q in jobs:
+            src = f["hires"] if f["hires"] is not None else f["rgb"]
+            K = self.K.copy()
+            K[:2] *= src.shape[1] / f["rgb"].shape[1]
+            img = quad_crop(src, K, self.T, q["corners"], q["w"], q["h"], margin=0.03)
+            if img is None:
+                continue
+            path = os.path.join(self.out_dir, f"{name}_kf{f['k']}_{q['slot']}.png")
+            Image.fromarray(img).save(path)
+            paths[path] = (f, q)
+        got = self._run_ocr(list(paths)) if paths else {}
+        near_reads = [near] if near else []
+        out["key_frames"], adj = [], {}
+        for path, (f, q) in paths.items():
+            r = got.get(path)
+            out["key_frames"].append({"k": f["k"], "yaw_deg": round(math.degrees(f["alpha"]), 1), "slot": q["slot"], "cos": round(q["cos"], 2),
+                                      "image": path, "read": {k: r.get(k) for k in ("has_label", "part_no", "name", "quantity", "box_id", "face")} if r else None})
+            if r is None:
+                continue
+            if q["slot"] == "near":
+                near_reads.append(r)
+            elif r.get("has_label"):
+                adj[q["slot"]] = max((adj.get(q["slot"]), r), key=read_score)
+        merged = merge_reads(near_reads)
+        if merged is not None and len(near_reads) > 1:
+            out.setdefault("reads", {})["near"] = merged
+            print(f"OCR {name}: {len(near_reads)} reads of the face merged: 品番 {merged.get('part_no')} ({merged['votes']} agree), "
+                  f"品名 {merged.get('name')}, 数量 {merged.get('quantity')}", flush=True)
+        if adj:
+            out["reads_adj"] = adj
+            print(f"OCR {name}: beside it: " + "; ".join(f"{k}: 箱{r.get('box_id')}・{r.get('face')} 品番 {r.get('part_no')}" for k, r in adj.items()), flush=True)
 
     def label_reads(self, faces: list[dict]) -> dict:
         """Per side face looked at, the read of its near-face crop (a face without a label reads as
@@ -622,6 +899,18 @@ class LabelCheckRoutine:
             r = f.get("reads", {})
             if "near" in r or "full" in r:
                 reads[f["face"]] = r.get("near") or r.get("full")
+        # Faces seen beside the shown one while it turned (oblique, small): added only when the label's own header names a
+        # face no near read has and its 品番 agrees with the near reads, so they cover a face but cannot make labels disagree.
+        from g1_box_flip.perception.label_check import part_key
+
+        keys = {part_key(r["part_no"]) for r in reads.values() if r and r.get("has_label") and r.get("part_no")}
+        have = {(r.get("box_id"), r.get("face")) for r in reads.values() if r and r.get("face")}
+        for f in faces:
+            for slot, r in (f.get("reads_adj") or {}).items():
+                tag = (r.get("box_id"), r.get("face"))
+                if r.get("face") and r.get("part_no") and tag not in have and keys and part_key(r["part_no"]) in keys:
+                    reads[f"adj:{r['face']}"] = r
+                    have.add(tag)
         return reads
 
     def recentre(self, est: BoxEstimate) -> BoxEstimate:
@@ -718,7 +1007,11 @@ class LabelCheckRoutine:
         instr = SHOW_INSTRUCTIONS[bool(last)]
         rec = self.recorder_cls(self.record, instr) if self.record else None
         ex = AsyncChunkExecutor(self.client, instr, exec_steps=exec_steps_for("show", self.exec_steps))
-        st = {"prev": None, "left": None, "pause": 0, "still": 0, "shots": [], "fallback": None, "speeds": [], "best": 9.0, "hist": []}
+        st = {"prev": None, "left": None, "pause": 0, "still": 0, "shots": [], "fallback": None, "speeds": [], "best": 9.0, "hist": [], "ex": ex}
+        live = getattr(self, "_live", None) if getattr(self, "hand_over_cb", None) is not None else None
+        cam_pos0 = np.asarray(self.T, float)[:3, 3]
+        bank = FrameBank()
+        self._show_frames = None
 
         def step(k):
             img = self.cam.read()
@@ -742,6 +1035,28 @@ class LabelCheckRoutine:
             # (the policy's timing of the hold varies), the depth estimate (with the hands on the box it reads a box
             # on the diagonal as square). SHOW_VLA_HAND_BIAS: gripper and rubber hand hold at slightly different x.
             rel = k - st["left"]
+            if away and SHOW_VLA_BANK_WINDOW[0] <= rel <= SHOW_VLA_BANK_WINDOW[1]:
+                # key frames for the whole window, the turn out included: the yaw from the palms says which side faces face the camera
+                pl_, pr_ = (p_.translation for p_ in self.kin.palm_poses(np.asarray(state, dtype=np.float64)))
+                apart_ = abs(pl_[1] - pr_[1])
+                if 0.25 < apart_ < float(max(est.size[:2])) + SHOW_VLA_APART_MAX:
+                    alpha_ = box_yaw_from_palms(pl_, pr_, SHOW_VLA_HAND_BIAS)
+                    speed_ = 0.0 if prev is None else float(np.abs(state - prev).max() * FPS)
+                    off_ = abs((pl_[0] - pr_[0]) - SHOW_VLA_HAND_BIAS)
+                    h_ = getattr(self.cam, "last_hires", None)
+                    bank.offer(k, alpha_, speed_, off_, 0.5 * (pl_[:2] + pr_[:2]),
+                               lambda: (img.copy(), None if h_ is None else h_.copy()))
+                    if live is not None and rel >= LIVE_START and off_ < LIVE_OFF_MAX and abs(alpha_) < math.radians(10):
+                        # the face square to the camera: read it now (thread), cut out where the box is at this frame
+                        c_ = np.array(est.center, float)
+                        if bank.mid_ref is not None:
+                            c_[:2] += np.clip(0.5 * (pl_[:2] + pr_[:2]) - bank.mid_ref, -0.08, 0.08)
+                        nq_ = next((q_ for q_ in visible_face_quads(c_, est.size, alpha_, cam_pos0) if q_["slot"] == "near"), None)
+                        if nq_ is not None:
+                            live.offer(k, img, h_, (nq_["corners"].tolist(), nq_["w"], nq_["h"]))
+                    if live is not None and live.reject:  # labels disagree, the box still in the hands: hand it over from here
+                        st["abort"] = k
+                        return False
             if away and SHOW_VLA_READ_WINDOW[0] <= rel <= SHOW_VLA_READ_WINDOW[1]:
                 pl, pr = (p_.translation for p_ in self.kin.palm_poses(np.asarray(state, dtype=np.float64)))
                 apart = abs(pl[1] - pr[1])
@@ -764,18 +1079,56 @@ class LabelCheckRoutine:
                 return False
             return True
 
-        self._stream(rec, step, int(SHOW_VLA_HORIZON_S * FPS))
-        ex.close()
-        if ex.latency_steps:  # on the robot: how late the policy's answers were (1 step = 33 ms)
+        horizon = int(SHOW_VLA_HORIZON_S * FPS)
+        self._stream(rec, step, horizon)
+        st["ex"].close()
+        if st["ex"].latency_steps:  # printed here, before a hand-over (it is about the policy's part of the show)
+            print(f"show (policy): answers after {np.mean(st['ex'].latency_steps):.1f} control steps on average "
+                  f"(max {max(st['ex'].latency_steps)}), {len(st['ex'].latency_steps) + 1} chunks", flush=True)
+            st["latency_printed"] = True
+        if st.get("abort") is not None:
+            k_abort = st["abort"]
+            q_hold = getattr(getattr(self.robot, "shaper", None), "q_cmd", None)
+            q_hold = np.r_[np.asarray(q_hold if q_hold is not None else st["q_cmd"], np.float64)[:14], 0.0]
+            print(f"show (policy): {live.reject} (read at step {k_abort - st['left']} while the box is held): handing it over from the hands", flush=True)
+            if self.hand_over_cb(q_hold):
+                self.handed_over = {"step": k_abort - st["left"], "why": live.reject, "read": {f: live.read.get(f) for f in ("part_no", "name", "quantity", "votes", "n_reads")}}
+                self.log.append({"primitive": "hand_over", "executor": "expert", "from": "hold", **self.handed_over, "live": live.log})
+            else:  # not planned / declined: the policy goes on with the show from the hold (it reacts to the state it sees)
+                print("show (policy): no hand-over from the hands; the policy goes on", flush=True)
+                self._live = live = None
+                st["ex"] = AsyncChunkExecutor(self.client, instr, exec_steps=exec_steps_for("show", self.exec_steps))
+                k0 = k_abort + 1
+                self._stream(rec, lambda k: step(k0 + k), horizon - k0)
+                st["ex"].close()
+        if ex.latency_steps and not st.get("latency_printed"):  # on the robot: how late the policy's answers were (1 step = 33 ms)
             print(f"show (policy): answers after {np.mean(ex.latency_steps):.1f} control steps on average "
                   f"(max {max(ex.latency_steps)}), {len(ex.latency_steps) + 1} chunks", flush=True)
         # back to ready by rule. The arms are up to 1.85 rad from ready at this point (demonstrations): 1.0 s keeps
         # the peak speed of the cosine profile under 3 rad/s, the robot's command limit (0.7 s would be clipped and the
         # box estimate that follows would see arms still moving)
-        self.robot.move_to(self.q_ready, SHOW_VLA_RETURN_S)
+        self.robot.move_to(self.q_ready, SHOW_VLA_RETURN_S)  # after a hand-over: already at ready (turn_release's home)
+        if live is not None and live.log:
+            self.log.append({"primitive": "live_read", "face": live.name, "reads": live.log, "reject": live.reject})
+        self._live_reads = list(live.reads) if live is not None else None
         shots = st["shots"]
         # a fixed step after the start is the rule (constant above); a detected pause is the fallback
         shot = st["fallback"]
+        frames, cam_pos = [], np.asarray(self.T, float)[:3, 3]
+        for fr in bank.frames():
+            c = np.array(est.center, float)
+            c[:2] += bank.shift(fr)
+            frames.append({"k": fr.k, "alpha": fr.alpha, "kind": fr.kind, "speed": fr.speed, "rgb": fr.rgb, "hires": fr.hires,
+                           "quads": visible_face_quads(c, est.size, fr.alpha, cam_pos)})
+        from_bank = None
+        if shot is None and frames:  # no level frame in the read window: the least turned key frame, cut out with its own yaw
+            fb = min(frames, key=lambda f: (abs(f["alpha"]), f["speed"]))
+            nq = next((q for q in fb["quads"] if q["slot"] == "near"), None)
+            if nq is not None:
+                shot = (fb["k"], fb["rgb"], fb["hires"])
+                from_bank = (nq["corners"].tolist(), nq["w"], nq["h"])
+                print(f"show (policy): no level frame, reading the key frame at step {fb['k']} (yaw {math.degrees(fb['alpha']):+.0f} deg)", flush=True)
+        self._show_frames = frames or None
         self.last_show = {"started": st["left"], "pauses": [], "read_step": None if shot is None else shot[0], "read_off_cm": 100 * st["best"] if st["best"] < 9 else None,
                           "read_apart_cm": 100 * st["apart"] if st.get("apart") else None}
         self.log.append({"primitive": "show", "executor": "vla", "last": bool(last), **self.last_show})
@@ -786,8 +1139,16 @@ class LabelCheckRoutine:
         if wide:
             print(f"show (policy): hands {100 * st['apart']:.1f} cm apart at the read, the box was not square: read dropped", flush=True)
             self.log[-1]["read_dropped"] = True
+        if shot is None and not wide:
+            why = ("the arms never left the ready pose" if st["left"] is None else
+                   f"no frame with both hands on the box and level (steps {SHOW_VLA_READ_WINDOW[0]}-{SHOW_VLA_READ_WINDOW[1]} after the start)"
+                   + ("" if frames else ", no key frame either"))
+            print(f"show (policy): no read: {why}", flush=True)
         if shot is None or wide:
+            self._show_frames = None if shot is None else self._show_frames
             return None, None, None, rec
+        if from_bank is not None:
+            return shot[1], shot[2], from_bank, rec
         # where the face is at the read: the box square at its place, flat on the table
         hz, hw, hd = est.size[2] / 2, float(max(est.size[:2])) / 2, float(min(est.size[:2])) / 2
         c_read = est.center
@@ -818,23 +1179,37 @@ class LabelCheckRoutine:
         self.log.append({"primitive": "set_aside", "executor": "expert", "target": [tx, sgn * ty]})
         return True
 
-    def point_at_tag(self, tag_id: str, hold_s: float = 1.5) -> bool:
-        """An accepted box: the gripper points down at the place of the matching tag kind
-        (workspace.tag_points, pelvis frame, y mirrored for a left gripper); a person attaches it."""
-        pts = CFG.raw["workspace"].get("tag_points", {})
-        if tag_id not in pts:
+    def say(self, clip: str | None) -> None:
+        if clip and getattr(self, "voice", None) is not None:
+            self.voice.say(clip)
+
+    def point_at_tag(self, part_no: str, box: BoxEstimate | None) -> bool:
+        """An accepted box: one hand points at the matching tag on the table (point_tag.py: place from configs/sim.yaml
+        `point`, path checked against the box, the table and the body), holds, and goes back the way it came.
+        box: where the checked box stands now; not seen: looked for again, and no motion without it."""
+        from g1_box_flip.point_tag import Pointer, PointError
+
+        for _ in range(2):
+            if box is not None and box.ok:
+                break
+            box, _ = self.estimate("before pointing")
+        if not box.ok:
+            print("point: the box is not seen, so the way to the tags cannot be checked: not pointing", flush=True)
             return False
-        sgn = -1.0 if CFG.robot.hand_side == "right" else 1.0
-        q = plan_point(self.kin, self.table_z, self.q_ready, (pts[tag_id][0], sgn * pts[tag_id][1]))
-        if q is None:
-            print(f"point: tag place {tag_id} out of reach", flush=True)
+        try:
+            if self._pointer is None:
+                self._pointer = Pointer(self.kin, self.table_z, self.q_ready)
+            plan = self._pointer.plan(part_no, box.center[:2])
+        except PointError as e:
+            print(f"point: {e}; nothing moved", flush=True)
             return False
-        if not self._ask(f"point at tag {tag_id}"):
+        print(plan.report(), flush=True)
+        if not self._ask(f"point at tag {part_no}"):
             raise KeyboardInterrupt
-        self.robot.move_to(q, 1.0)
-        self.robot.move_to(q, hold_s)  # hold
-        self.robot.move_to(self.q_ready, 0.8)
-        self.log.append({"primitive": "point", "tag": tag_id})
+        print(f"pointing at {part_no} ({plan.arm} hand)", flush=True)
+        follow_point(self.robot, plan, self._stream, lambda: self.say(city_clip(part_no)))
+        print(f"pointed at {part_no}, hand back", flush=True)
+        self.log.append({"primitive": "point", "tag": part_no, "arm": plan.arm, "target": plan.target.tolist(), "gap": plan.gap})
         return True
 
     def run_show_routine(self) -> list[dict]:
@@ -921,7 +1296,9 @@ class LabelCheckRoutine:
             use_vla = self.executor in ("vla", "auto") and "show" in self.vla_prims and self.client is not None and not front_unread
             front_unread = False
             if use_vla:
+                self._live = self._make_live(f"side{len(faces) + 1}", faces)
                 rgb, hires, quad, rec = self.run_show_vla(est, last)
+                self._live = None
                 if rgb is None:  # the policy did not start or never held the box
                     if self.executor == "auto":
                         print(f"show {len(faces) + 1}: no read from the policy, doing it with the expert", flush=True)
@@ -941,8 +1318,31 @@ class LabelCheckRoutine:
                             print("a face went by unread: five shows for this box", flush=True)
                         continue
             else:
-                rgb, hires, quad, rec = self.run_show(est, turn_in, 0.0 if last else d * show_turn_out(self.table_z))
-            faces.append(self.capture(f"side{len(faces) + 1}", rgb, quad=quad, hires=hires))
+                try:
+                    rgb, hires, quad, rec = self.run_show(est, turn_in, 0.0 if last else d * show_turn_out(self.table_z))
+                except RuntimeError as e:  # out of reach / not planned: with the policy it goes on from where the box is
+                    if not vla_show:
+                        raise
+                    print(f"show {len(faces) + 1}: no scripted show ({str(e)[:90]}); the policy goes on from here", flush=True)
+                    est, _ = self.estimate("after a scripted show that did not run")
+                    continue
+            if getattr(self, "handed_over", None):
+                print(f"side{len(faces) + 1}: full read of the frames kept while the box was held (for the record; the box is handed over)", flush=True)
+            faces.append(self.capture(f"side{len(faces) + 1}", rgb, quad=quad, hires=hires, frames=self._pop_show_frames()))
+            live_reads = getattr(self, "_live_reads", None) or []
+            self._live_reads = None
+            if live_reads and self.ocr_cmd:  # the reads made while the box was held count too (12/20: 3 x P-303 there, garbage after)
+                near = faces[-1].setdefault("reads", {}).get("near")
+                m = merge_reads(([near] if near else []) + list(live_reads))
+                if m is not None:
+                    faces[-1]["reads"]["near"] = m
+                    print(f"OCR {faces[-1]['face']}: with the {len(live_reads)} reads in the hold: 品番 {m.get('part_no')} ({m['votes']} agree), "
+                          f"品名 {m.get('name')}, 数量 {m.get('quantity')}", flush=True)
+            if getattr(self, "handed_over", None):  # the box is gone: no more faces
+                if rec:
+                    rec.close(True, executor="vla")
+                print(f"face {len(faces)}: {self.handed_over['why']}; handed over from the hands", flush=True)
+                break
             after, _ = self.estimate(f"after show {len(faces)}")
             ok = bool(after.ok and _moved(est, after) < 0.08)
             if rec:
@@ -955,10 +1355,16 @@ class LabelCheckRoutine:
                     break
         faces = self._finish(faces)
         if self.decision and self.act_on_decision:
-            if self.decision["decision"] == "reject":
-                self.acted = "set_aside" if self.set_aside(est) else None
+            if getattr(self, "handed_over", None):
+                self.acted = "hand_over"
+                if self.decision["decision"] != "reject":  # the reads after the show (more frames) did not confirm the live one
+                    print(f"NOTE: handed over on the live read ({self.handed_over['why']}); all reads say {self.decision['decision']}: {self.decision['why']}", flush=True)
+            elif self.decision["decision"] == "reject":
+                self.acted = "set_aside" if getattr(self, "set_aside_on_reject", True) and self.set_aside(est) else None
             elif self.decision["decision"] == "accept" and self.decision.get("tag"):
-                self.acted = "point" if self.point_at_tag(self.decision["tag"]["id"]) else None
+                self.acted = "point" if self.point_at_tag(self.decision["part_no"], est) else None
+            print(f"ACTED: {self.acted or 'nothing'}", flush=True)
+            self._save_json(faces)  # again, with what was done (point / hand over / set aside) in the log
         return faces
 
     def run_show_blind(self) -> list[dict]:
@@ -984,7 +1390,7 @@ class LabelCheckRoutine:
             if rgb is None:
                 print(f"show {i + 1}: no read again, stopping", flush=True)
                 break
-            faces.append(self.capture(f"side{i + 1}", rgb, quad=quad, hires=hires))
+            faces.append(self.capture(f"side{i + 1}", rgb, quad=quad, hires=hires, frames=self._pop_show_frames()))
             if self.early_reject and not last and any("reads" in f for f in faces):
                 early = decide(self.label_reads(faces), n_faces=4, catalog=self.catalog)
                 if early["decision"] == "reject":
@@ -992,7 +1398,7 @@ class LabelCheckRoutine:
                     break
         faces = self._finish(faces)
         if self.decision and self.act_on_decision and self.decision["decision"] == "accept" and self.decision.get("tag"):
-            self.acted = "point" if self.point_at_tag(self.decision["tag"]["id"]) else None
+            self.acted = "point" if self.point_at_tag(self.decision["part_no"], nom) else None
         return faces
 
     def _finish(self, faces: list[dict]) -> list[dict]:
@@ -1002,14 +1408,21 @@ class LabelCheckRoutine:
 
             self.reads = self.label_reads(faces)
             self.decision = decide(self.reads, n_faces=4, catalog=self.catalog)
+            if self.decision["decision"] == "unsure":
+                self.decision = _accept_on_part_digits(self.reads, self.catalog) or self.decision
             t = self.decision.get("tag")
             tag = f", tag {t['id']} ({t['destination']})" if t else ""
             print(f"DECISION {self.decision['decision']}{tag}: {self.decision['why']}", flush=True)
+            if not getattr(self, "handed_over", None):  # handed over from the hands: said when that began
+                self.say({"accept": "match", "reject": "mismatch"}.get(self.decision["decision"]))
+        self._save_json(faces)
+        return faces
+
+    def _save_json(self, faces: list[dict]) -> None:
         with open(os.path.join(self.out_dir, "routine.json"), "w") as f:
             json.dump({"faces": faces, "log": self.log, "reads": getattr(self, "reads", None), "decision": self.decision,
-                       "tags": self.tags},
+                       "acted": getattr(self, "acted", None), "tags": self.tags},
                       f, indent=1, default=float)
-        return faces
 
     # ---- the routine ----------------------------------------------------------------------
     def run(self, mode: str = "show") -> list[dict]:
@@ -1103,6 +1516,9 @@ SHOW_VLA_REST_RAD = 0.04
 SHOW_VLA_RETURN_S = 1.0
 SHOW_VLA_APART_MAX = 0.24  # palm separation at the read minus the box width: 0.21-0.22 m on a square box
 SHOW_VLA_READ_STILL = 4     # steps into a pause of the arms at which the picture is taken
+KEY_ADJ_MIN_COS = 0.2  # a side face is read beside the shown one when the camera sees it this squarely (at 45 deg: 0.22 and 0.27, an attempt only)
+KEY_NEAR_MAX = 4  # most extra frames of the shown face read when its first read is incomplete
+SHOW_VLA_BANK_WINDOW = (40, 150)  # steps after the arms left ready in which key frames are kept (the turn out comes last: 12/20 recording)
 DEFAULT_CATALOG = os.path.join(os.path.dirname(__file__), "..", "..", "..", "configs", "catalog.yaml")
 RECENTRE_X_MARGIN = 0.03   # box centre beyond the rotation zone by more than this: pull back before turning [m]
 RECENTRE_Y = 0.06          # ... or this far off the centre line [m]
