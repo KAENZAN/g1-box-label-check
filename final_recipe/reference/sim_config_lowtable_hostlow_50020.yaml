@@ -1,0 +1,314 @@
+robot:
+  pelvis_height: 0.798
+  hand: dex1
+  other_hand: rubber
+  hand_side: right
+  max_joint_speed: 3.0
+  ik:
+    clear_gain: 0.0
+  gripper_geometry:
+    side_thick: 0.036
+    side_reach: 0.04
+    below: 0.036
+    tip_reach: 0.148
+    push_tip_x: 0.145
+    push_tip_z: 0.012
+    pull_max_x: 0.37
+  arm_kp:
+    shoulder: 100.0
+    elbow: 100.0
+    wrist: 40.0
+  arm_kd:
+    shoulder: 2.0
+    elbow: 2.0
+    wrist: 1.0
+table:
+  top_height: 0.72
+  size:
+  - 0.6
+  - 1.18
+  - 0.04
+  front_x: 0.22
+boxes:
+  sizes:
+  - - 0.125
+    - 0.125
+    - 0.125
+  - - 0.125
+    - 0.125
+    - 0.125
+  - - 0.125
+    - 0.125
+    - 0.125
+  - - 0.125
+    - 0.125
+    - 0.125
+  - - 0.122
+    - 0.122
+    - 0.122
+  - - 0.128
+    - 0.128
+    - 0.128
+  - - 0.122
+    - 0.128
+    - 0.125
+  - - 0.128
+    - 0.122
+    - 0.125
+  mass: 0.06
+  friction:
+  - 0.6
+  - 0.5
+labels:
+  mismatch_fraction: 0.35
+  tags_xy:
+  - 0.2
+  - -0.3
+  tags: true
+camera:
+  width: 640
+  height: 480
+  fx: 615.0
+  fy: 615.0
+  cx: 320.0
+  cy: 240.0
+  hires_scale: 2.25
+workspace:
+  rotate_center_x:
+  - 0.18
+  - 0.21
+  near_zone_x:
+  - 0.18
+  - 0.21
+  view_near_face_x:
+  - 0.27
+  - 0.29
+primitives:
+  show:
+    home_x: 0.33
+    home_y: 0.0
+    grip_back: 0.0
+    grip_up: 0.0
+    tilt_deg: 0.0
+    squeeze: 0.015
+    start_scatter: 0.045
+    rest_back: 0.02
+    turn_out_deg: 45.0
+    turn_out_extra_deg: 0.0
+    late_start: 0.08
+    grip_table_ref: null
+    grip_table_max: 0.035
+    zone_x:
+    - 0.27
+    - 0.375
+    zone_y: 0.08
+  timing_scale: 1.6
+  timing_scale_free: 1.6
+  rotate:
+    to_landmark: true
+    landmark_u:
+    - -52
+    - 8
+    landmark_p_near: 0.5
+    stroke:
+    - 35
+    - 45
+    start:
+    - 0
+    - 45
+    routine_turn:
+      right: ccw
+      left: cw
+  straighten:
+    start:
+    - 3
+    - 40
+  push:
+    start_yaw: 12
+  pull:
+    start_yaw: 5
+    lateral: 0.08
+randomization:
+  dynamics: true
+  box_mass:
+  - 0.05
+  - 0.08
+  box_friction:
+  - 0.35
+  - 0.9
+  hand_friction: 1.0
+  camera_jitter_pos: 0.03
+  camera_jitter_rot: 0.08
+  camera_up_extra: 0.08
+  camera_pitch_down_extra: 0.07
+  table_dz: 0.03
+  table_dx_closer: 0.12
+  table_dx_farther: 0.03
+  lateral: 0.05
+  random_labels: true
+  clutter: 4
+  action_noise: 0.04
+  noise_fraction: 0.5
+  arm_gain: 0.1
+  arm_q_jitter: 0.035
+  nudge_fraction: 0.3
+  nudge:
+  - 0.01
+  - 0.02
+visual:
+  dome_intensity:
+  - 150
+  - 700
+  sun_intensity:
+  - 0
+  - 700
+  white_box_probability: 0.0
+  box_color: '#DCB893'
+  box_color_gain:
+  - 0.9
+  - 1.1
+  table_color: '#A0A4A4'
+  table_color_probability: 1.0
+  table_color_gain:
+  - 0.4
+  - 0.65
+  white_table_probability: 0.0
+  clutter_hidden_probability: 0.35
+  backdrop_probability: 0.9
+  floor_grey_probability: 0.8
+  floor_grey_value:
+  - 0.12
+  - 0.35
+  table_yaw_deg: 12.0
+  table_shift_y: 0.18
+policy:
+  exec_steps:
+    rotate: 0
+    straighten: 0
+    push: 10
+    pull: 0
+    show: 0
+attach:
+  box_xy:
+  - 0.33
+  - 0.0
+  cups:
+    P-101:
+      xy:
+      - 0.48
+      - -0.095
+      heading: 8
+    P-202:
+      xy:
+      - 0.47
+      - -0.205
+      heading: -5
+    P-303:
+      xy:
+      - 0.44
+      - -0.315
+      heading: -15
+  find:
+    x:
+    - 0.3
+    - 0.62
+    y:
+    - -0.45
+    - 0.1
+    order:
+    - P-101
+    - P-202
+    - P-303
+  cup:
+    height: 0.091
+    r_top: 0.0385
+    r_bottom: 0.025
+    lip: 0.0025
+  tag:
+    width: 0.06
+    height: 0.09
+    sticks_out: 0.045
+  grip:
+    along: 0.0
+    depth: 0.012
+    pad_x: 0.145
+    inward: 0.003
+    ways:
+    - - 35
+      - 0.5
+    - - 42
+      - 0.5
+    - - 35
+      - 0.0
+    - - 42
+      - 0.0
+    - - 28
+      - 0.5
+  place:
+    pitch: 15
+    roll: -90
+    height: 0.015
+  press:
+    pitch: 50
+    tip_x: 0.147
+    depth: 0.002
+    hold: 0.5
+  tack:
+    enabled: true
+    yaw: -75
+    pitch: 35
+    roll: -45
+    tip:
+    - 0.128
+    - -0.035
+    - 0.0
+    offset:
+    - 0.01
+    - 0.03
+    depth: 0.003
+  bias:
+  - 0.0
+  - 0.0
+  open_mm:
+    pick: 12
+    release: 12
+  limits:
+    pos: 0.003
+    rot: 3.0
+    body: 0.03
+    arms: 0.02
+    obstacle: 0.003
+    rim: 0.001
+  gripper_rad_per_mm: 0.0607
+release:
+  box_xy:
+  - 0.33
+  - 0.0
+  angle: 90.0
+  carry_xy:
+  - 0.33
+  - 0.0
+  grip_up: 0.015
+  squeeze: 0.015
+  gap: 0.05
+  lift: 0.1
+  drop: 0.03
+  leave: 0.15
+  turn_seconds: 4.0
+  max_waist_speed: 0.8
+  max_off_square: 15.0
+  receiver:
+    size:
+    - 0.4
+    - 0.4
+    height: 0.3
+  limits:
+    pos: 0.003
+    rot: 3.0
+    body: 0.03
+    legs: 0.05
+    arms: 0.02
+    table: 0.02
+    box: 0.01
+    cups: 0.01
+    receiver: 0.02

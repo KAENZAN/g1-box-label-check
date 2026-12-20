@@ -1,0 +1,118 @@
+== infer_pytorch
+INFO:root:  Average MAE across all trajs: 0.013366
+INFO:root:  Average MSE across all trajs: 0.001621
+INFO:root:  Avg inference time per step: 0.3951s
+INFO:root:  Dataset loader creation:     0.0008s
+INFO:root:  Max inference time:          0.4028s
+INFO:root:  Min inference time:          0.3921s
+INFO:root:  Model loading time:          173.9534s
+INFO:root:Model loading time: 173.9534 seconds
+INFO:root:  P90 inference time:          0.3996s
+INFO:root:  PyTorch mode enabled
+INFO:root:  Total data preparation:      0.0015s  (avg: 0.0000s per step)
+INFO:root:  Total episode loading:       1.7055s  (avg: 0.5685s)
+INFO:root:  Total inference:             28.4499s  (avg: 0.3951s per step)
+INFO:root:  Total inference steps:       72
+== infer_trt_baseline
+INFO:root:  Average MAE across all trajs: 0.013254
+INFO:root:  Average MSE across all trajs: 0.001503
+INFO:root:  Avg inference time per step: 0.1611s
+INFO:root:  Dataset loader creation:     0.0019s
+INFO:root:  Max inference time:          0.1686s
+INFO:root:  Min inference time:          0.1562s
+INFO:root:  Model loading time:          236.0268s
+INFO:root:Model loading time: 236.0268 seconds
+INFO:root:  P90 inference time:          0.1669s
+INFO:root:  Total data preparation:      0.0015s  (avg: 0.0000s per step)
+INFO:root:  Total episode loading:       2.5793s  (avg: 0.8598s)
+INFO:root:  Total inference:             11.6024s  (avg: 0.1611s per step)
+INFO:root:  Total inference steps:       72
+INFO:root:  TRT full-pipeline mode enabled
+== infer_trt_opt
+INFO:root:  Average MAE across all trajs: 0.013243
+INFO:root:  Average MSE across all trajs: 0.001491
+INFO:root:  Avg inference time per step: 0.1360s
+INFO:root:  Dataset loader creation:     0.0044s
+INFO:root:  Max inference time:          0.1500s
+INFO:root:  Min inference time:          0.1292s
+INFO:root:  Model loading time:          416.3214s
+INFO:root:Model loading time: 416.3214 seconds
+INFO:root:  P90 inference time:          0.1395s
+INFO:root:  Total data preparation:      0.0015s  (avg: 0.0000s per step)
+INFO:root:  Total episode loading:       2.1144s  (avg: 0.7048s)
+INFO:root:  Total inference:             9.7902s  (avg: 0.1360s per step)
+INFO:root:  Total inference steps:       72
+INFO:root:  TRT full-pipeline mode enabled
+== build_opt_fp8
+[Step 1/3] Exporting ONNX models...
+[Step 1/3] Export complete -- 8 ONNX files in /mnt/ssd/jetson-groot/trt_opt_fp8/onnx (10m 28s)
+[Step 2/3] Building TensorRT engines...
+[Step 2/3] FAILED: build (2m 41s)
+  Error: Pipeline build incomplete — 5/8 engine(s) failed: ViT (FAILED: Failed to build TensorRT engine); LLM (FAILED: Failed to build TensorRT engine); VL Self-Attention (FAILED: Failed to build TensorRT engine); DiT (FAILED: Failed to build TensorRT engine); DiT Cross-KV (FAILED: Failed to build TensorRT engine)
+[12/18/2026-10:28:39] [TRT] [E] IBuilder::buildSerializedNetwork: Error Code 9: API Usage Error (Networks with FP8 Q/DQ layers require hardware with FP8 support. In buildEngine at /_src/optimizer/builder/engineBuilder.cpp:2780)
+== build_opt_nvfp4
+[Step 1/3] Exporting ONNX models...
+[Step 1/3] Export complete -- 8 ONNX files in /mnt/ssd/jetson-groot/trt_opt_nvfp4/onnx (9m 10s)
+[Step 2/3] Building TensorRT engines...
+[Step 2/3] FAILED: build (1m 40s)
+  Error: Pipeline build incomplete — 5/8 engine(s) failed: ViT (FAILED: Failed to build TensorRT engine); LLM (FAILED: Failed to build TensorRT engine); VL Self-Attention (FAILED: Failed to build TensorRT engine); DiT (FAILED: Failed to build TensorRT engine); DiT Cross-KV (FAILED: Failed to build TensorRT engine)
+[12/18/2026-10:40:25] [TRT] [E] IBuilder::buildSerializedNetwork: Error Code 9: API Usage Error (Networks with FP8 Q/DQ layers require hardware with FP8 support. In buildEngine at /_src/optimizer/builder/engineBuilder.cpp:2780)
+== driver
+NV Power Mode: MAXN
+03:22:25 jetson_clocks applied
+03:22:25 infer_pytorch: start (attempt 1)
+03:26:13 infer_pytorch: exit=0 after 228s
+03:26:13 infer_trt_baseline: start (attempt 1)
+03:30:43 infer_trt_baseline: exit=0 after 270s
+03:30:43 build_opt: start (attempt 1)
+10:08:47 build_opt: engines complete (03:41), verify interrupted by reset at 03:49; marked done manually
+10:16:38 infer_trt_opt: run manually, exit=0, avg 0.1360s
+NV Power Mode: MAXN
+10:16:39 jetson_clocks applied
+10:16:40 build_opt_fp8: start (attempt 1)
+10:30:01 build_opt_fp8: exit=1 after 801s
+10:30:13 build_opt_nvfp4: start (attempt 1)
+10:41:13 build_opt_nvfp4: exit=1 after 660s
+10:41:24 ALL STAGES FINISHED
+== xvla_trt
+ACCURACY vs PyTorch float32: action cosine=1.000000 max_abs_diff=0.0022 mean_abs_diff=0.00019 | ctx cosine=1.000052 | ref abs mean=0.177
+RESULT trt fp16 steps=10 avg=153.5ms p90=153.6ms min=153.3ms max=154.3ms | vlm_ctx=26.2ms denoise_total=127.3ms (12.7ms/step)
+exists, skipping /mnt/ssd/jetson-groot/xvla_trt/vlm_ctx_fp16.engine
+built /mnt/ssd/jetson-groot/xvla_trt/denoise_fp16.engine 579MB in 83s
+
+# pi0.5 (2026-12-18)
+RESULT pi05 dtype=bfloat16 steps=10 avg=956.1ms p90=958.8ms min=954.4ms max=960.4ms gpu_mem=8.87GB
+## pi05_trt_bench_918000000
+ACCURACY vs LeRobot PyTorch float32: action cosine=0.999999 max_abs_diff=0.0015 mean_abs_diff=0.00051 ref_abs_mean=0.307 finite=True | img_emb cosine=1.000361 K cosine=1.000260 V cosine=0.999976
+RESULT trt fp16/mixed steps=10 avg=280.4ms (3.57Hz) p90=281.6ms min=279.6ms max=282.2ms | vision=28.1ms prefix=132.7ms denoise_total=119.6ms (12.0ms/step) | gpu_mem=9.8GB used on device
+## pi05_trt_bench_1020000000
+ACCURACY vs LeRobot PyTorch float32: action cosine=0.999999 max_abs_diff=0.0015 mean_abs_diff=0.00051 ref_abs_mean=0.307 finite=True | img_emb cosine=1.000361 K cosine=1.000260 V cosine=0.999976
+RESULT trt fp16/mixed steps=10 avg=261.0ms (3.83Hz) p90=261.6ms min=260.5ms max=261.9ms | vision=25.6ms prefix=120.9ms denoise_total=114.5ms (11.5ms/step) | gpu_mem=10.0GB used on device
+## pi05_trt_bench_5step
+ACCURACY vs LeRobot PyTorch float32: action cosine=0.999698 max_abs_diff=0.0376 mean_abs_diff=0.01042 ref_abs_mean=0.307 finite=True | img_emb cosine=1.000361 K cosine=1.000260 V cosine=0.999976
+RESULT trt fp16/mixed steps=5 avg=220.4ms (4.54Hz) p90=221.0ms min=219.4ms max=221.1ms | vision=27.9ms prefix=132.2ms denoise_total=60.3ms (12.1ms/step) | gpu_mem=10.2GB used on device
+wrapper run on cpu 29s; activation ranges (FP16 max is 65504): residual=1.64e+03 qkv=71.6 scores=66.6 mlp_prod=3.22e+03 mlp_out=1.36e+03
+WRAPPER_VS_LEROBOT max_abs_diff=7.15e-07 ref_abs_mean=0.138
+SCALED_WRAPPER_VS_LEROBOT max_abs_diff=7.15e-07
+## pi05_trt_bench_full (65 W USB-C supply, 1300 MHz)
+ACCURACY vs LeRobot PyTorch float32: action cosine=0.999999 max_abs_diff=0.0015 mean_abs_diff=0.00051 ref_abs_mean=0.307 finite=True | img_emb cosine=1.000361 K cosine=1.000260 V cosine=0.999976
+RESULT trt fp16/mixed steps=10 avg=227.8ms (4.39Hz) p90=229.2ms min=226.3ms max=230.3ms | vision=20.8ms prefix=104.3ms denoise_total=102.7ms (10.3ms/step) | gpu_mem=7.8GB used on device
+## pi05_trt_bench_full5 (65 W USB-C supply, 1300 MHz)
+ACCURACY vs LeRobot PyTorch float32: action cosine=0.999698 max_abs_diff=0.0376 mean_abs_diff=0.01042 ref_abs_mean=0.307 finite=True | img_emb cosine=1.000361 K cosine=1.000260 V cosine=0.999976
+RESULT trt fp16/mixed steps=5 avg=176.5ms (5.67Hz) p90=177.5ms min=174.8ms max=179.5ms | vision=20.8ms prefix=104.0ms denoise_total=51.7ms (10.3ms/step) | gpu_mem=8.0GB used on device
+## 65 W USB-C supply re-run, full clock
+/home/jetson/robot/xvla_trt_bench_full10.log:RESULT trt fp16 steps=10 avg=156.1ms p90=160.6ms min=153.6ms max=162.0ms | vlm_ctx=26.5ms denoise_total=129.6ms (13.0ms/step)
+/home/jetson/robot/xvla_trt_bench_full5.log:RESULT trt fp16 steps=5 avg=91.1ms p90=91.1ms min=91.0ms max=92.1ms | vlm_ctx=26.3ms denoise_total=64.8ms (13.0ms/step)
+INFO:root:  Average MSE across all trajs: 0.001491
+INFO:root:  Average MAE across all trajs: 0.013243
+INFO:root:  Model loading time:          45.6152s
+INFO:root:  Avg inference time per step: 0.1344s
+INFO:root:  P90 inference time:          0.1366s
+## X-VLA team checkpoint xvla_v1_30k (65 W supply, full clock, LeRobot 0.7.1)
+== TensorRT fp16, 5 steps: 96.5 ms per request (image + state + text -> chunk, median)
+  vs workstation ref_bf16_d5: min cos_delta 0.998325  max |diff| 0.0114 rad  per sample cos_delta 0.9999 0.9996 0.9999 0.9999 1.0000 0.9997 0.9999 0.9983
+== TensorRT fp16, 10 steps: 149.8 ms per request (image + state + text -> chunk, median)
+  vs workstation ref_bf16_d10: min cos_delta 0.998706  max |diff| 0.0087 rad  per sample cos_delta 0.9998 0.9996 0.9999 0.9999 1.0000 0.9996 1.0000 0.9987
+  vs workstation ref_fp32_d10: min cos_delta 0.999966  max |diff| 0.0017 rad  per sample cos_delta 1.0000 1.0000 1.0000 1.0000 1.0000 1.0000 1.0000 1.0000
+ACCURACY vs PyTorch float32: action cosine=0.999983 max_abs_diff=0.0284 mean_abs_diff=0.00721 | ctx cosine=1.000119 | ref abs mean=1.006
+RESULT trt fp16 steps=5 avg=73.5ms p90=73.6ms min=73.4ms max=73.6ms | vlm_ctx=16.5ms denoise_total=57.0ms (11.4ms/step)

@@ -1,0 +1,15 @@
+diff --git a/scripts/deployment/trt/export_onnx_n1d7.py b/scripts/deployment/trt/export_onnx_n1d7.py
+index 8788707..7377f25 100755
+--- a/scripts/deployment/trt/export_onnx_n1d7.py
++++ b/scripts/deployment/trt/export_onnx_n1d7.py
+@@ -624,6 +624,10 @@ def verify_onnx_with_ort(
+     Returns dict of {output_name: cosine_similarity}.
+     Requires onnxruntime-gpu; skips gracefully if not installed.
+     """
++    import os as _os
++    if _os.environ.get("GR00T_SKIP_ORT_VERIFY"):
++        logger.warning("  GR00T_SKIP_ORT_VERIFY set -- skipping ORT verification for %s", label)
++        return {}
+     try:
+         import onnxruntime as ort
+     except ImportError:

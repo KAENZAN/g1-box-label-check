@@ -1,0 +1,270 @@
+# Simulation configuration: the scene, the robot, the boxes, the camera, where each primitive
+# starts, and the randomization used for data generation and closed-loop evaluation.
+#
+# Every Isaac script reads this file at start-up. To try a variant without editing it, copy it
+# and point G1_SIM_CONFIG at the copy:  G1_SIM_CONFIG=configs/my_sim.yaml python scripts/...
+# One-off changes without a copy: G1_SIM_SET="robot.hand_side=left,boxes.mass=0.5" python scripts/...
+# Command-line flags of the scripts (e.g. --mass_range) still override the randomization section.
+#
+# Frames: the robot's pelvis frame, x forward, y to the robot's left, z up. Units: metres,
+# kilograms, degrees unless a key says otherwise.
+
+robot:
+  pelvis_height: 0.768           # measured on the venue robot 12/19: hip pitch axis 66.5 cm above the floor, the pelvis
+                                 # origin is 10.27 cm above it. The 72 cm table is 4.8 cm below the pelvis
+  # Venue robot (confirmed 12/19): a Unitree Dex1-1 gripper (held closed) on the right arm, Unitree's fixed
+  # rubber hand on the left. hand: dex1 (one gripper on hand_side; the other arm per other_hand: rubber | bare),
+  # rubber (rubber hands on both arms), dex3.
+  hand: dex1
+  other_hand: rubber
+  hand_side: right               # dex1 only: the arm that carries the gripper (venue: announced on the day)
+  # Arm joint speed limit, the same on the real robot (robot/g1.py command shaper) and in the sim (every
+  # arm command is rate-limited to it, and the demos record the limited command): the scripted reach
+  # peaked at 10 rad/s on the elbow, which the real arms (shaper default 1.5 rad/s) would not follow.
+  max_joint_speed: 3.0           # [rad/s]
+  # IK of the scripted experts (sim and robot). The sim has no self-collision (Unitree's articulation
+  # default), so an IK that ignores the body puts the elbows inside the torso (12/18: every show demo,
+  # 6-18 cm, and the earlier rotate/push demos 2-7 cm); the real arm cannot. clear_gain: the arm's spare
+  # degree of freedom swings the elbow out (kinematics.py); face_slide: weights of the hand position
+  # along the box face (horizontal, vertical) vs the squeeze direction (1), so a contact may slide a few
+  # centimetres on the face instead of the elbow going into the body. Checked with collision.py.
+  ik:
+    clear_gain: 0.0
+    # face_slide: [0.15, 0.3]   # off: with it the boxes tipped in physics
+  # Where the gripper touches the box, for the scripted experts (real robot and sim), in the "palm
+  # frame" = wrist_yaw_link + 4.15 cm along the hand (x forward along the hand, z up when level).
+  # Values for Dex1-1 held closed; for another gripper (e.g. the Manmaru one) measure and change them.
+  gripper_geometry:
+    side_thick: 0.036            # frame to the gripper's flat side (squeeze contact) [m]
+    side_reach: 0.04             # squeeze contact centre ahead of the frame [m]
+    below: 0.036                 # lowest point below the frame [m]
+    tip_reach: 0.148             # farthest point ahead of the frame [m]
+    push_tip_x: 0.145            # closed fingertips ahead of the frame (push contact) [m]
+    push_tip_z: 0.012            # +- fingertip contact points above/below the frame [m]
+    pull_max_x: 0.37             # farthest squeeze contact the arm reaches when pulling [m]
+  # Arm joint PD gains in sim. Softer than Unitree's sim default (kp 300-400) so pushing gives
+  # realistic forces; to be matched to the on-site step-response test.
+  arm_kp: {shoulder: 100.0, elbow: 100.0, wrist: 40.0}
+  arm_kd: {shoulder: 2.0, elbow: 2.0, wrist: 1.0}
+
+table:
+  top_height: 0.72               # measured on site 12/19 (official: about 70 cm). 4.8 cm below the pelvis at
+                                 # robot.pelvis_height 0.768.
+                                 # At this height push and pull are out of reach: see docs/task_spec.md
+  size: [0.60, 1.18, 0.04]       # x depth, y width (measured on site 12/19: 60 x 118 cm), thickness
+  front_x: 0.22                  # table edge nearest to the robot, ahead of the pelvis centre. From the venue photo of
+                                 # 12/19 (PR #16): the head camera pose solved from the box corners puts the far edge
+                                 # 0.83 m and so the near edge about 0.22 m ahead of the pelvis. Randomized by
+                                 # randomization.table_dx
+
+boxes:
+  # Official (12/18): one size, a B-flute cardboard cube of about 12.5 cm, 300 g or less with its
+  # contents; it may be lifted. One entry per box variant [x depth, y width, z height]: the nominal cube
+  # and a few millimetres either way ("about"); each variant carries its own set of labels, so more
+  # variants = more label layouts per run. Each episode places one variant on the table.
+  sizes:
+    - [0.125, 0.125, 0.125]
+    - [0.125, 0.125, 0.125]
+    - [0.125, 0.125, 0.125]
+    - [0.125, 0.125, 0.125]
+    - [0.122, 0.122, 0.122]
+    - [0.128, 0.128, 0.128]
+    - [0.122, 0.128, 0.125]
+    - [0.128, 0.122, 0.125]
+  mass: 0.06                     # empty box (confirmed 12/19): about 60 g of cardboard. When dynamics randomization is off
+  friction: [0.6, 0.5]           # static, dynamic (box on table) when dynamics randomization is off
+
+labels:
+  # Official: product labels of about 9 x 6 cm (品名 / 品番 / 数量) on the side faces only, 1-4 per box;
+  # a 20 mm hook-and-loop dot in the centre of the top face. Drawn by sim/text_labels.py from
+  # configs/catalog.yaml.
+  mismatch_fraction: 0.35        # share of boxes (with >= 2 labels) on which one label disagrees
+  # The three shipping tags (9 x 6 cm cards: 行き先 + 品番) lie on the table, face up, in a row along y.
+  tags_xy: [0.20, -0.30]         # first tag centre (pelvis frame); the next ones 11 cm further right
+  tags: true
+
+camera:
+  # Head camera = RealSense D435(i) colour stream. The policy sees 640x480 (a 4:3 crop of the
+  # 1920x1080 stream, scaled); OCR reads the same crop at full resolution (x hires_scale).
+  width: 640
+  height: 480
+  fx: 615.0
+  fy: 615.0
+  cx: 320.0
+  cy: 240.0
+  hires_scale: 2.25
+
+workspace:
+  # Set by the bare wrist's reach (~10 cm less than the gripper's).
+  # 4 cm closer than with the table at 0.74 m: the lower table costs forward reach (IK, 12/18: rotate
+  # 68-88%, straighten 95-98% of episodes fully in reach here; 23-55% and 75-80% at [0.22, 0.25]).
+  rotate_center_x: [0.18, 0.21]  # box-centre x where the two hands squeeze and turn the box
+  near_zone_x: [0.18, 0.21]      # pull-back target / push start (box centre)
+  # Push target / pull start (the near face's x). The face is fully in view from ~0.26 m; at 0.27 it
+  # is only ~10% smaller in the image than at 0.34.
+  view_near_face_x: [0.27, 0.29]
+
+primitives:
+  # The show-face primitive (sim/show_expert.py, docs/show_face.md): where the box rests between shows
+  # (centre x, and y toward the gripper's arm) and the read. Chosen with the body-collision scan
+  # (12/19): at x 0.28, 5 cm toward the gripper, both arms stay >= 3 cm off the body over the whole
+  # +-45 deg turn at table -0.09 .. -0.03 below the pelvis, both gripper sides.
+  show:
+    # Fingertip pinch, box flat at the distance where the head camera reads its near face; turned in place.
+    # Physics 12/19 (Dex1 right + rubber left, 60 g box, 16 boxes): 15/16 right, 0 fell, arms >= 4 cm off the body.
+    home_x: 0.33                 # box centre while it is turned and read, ahead of the pelvis [m]
+    home_y: 0.0                  # ... and toward the gripper arm [m]
+    grip_back: 0.0
+    grip_up: 0.0                 # pinch height relative to the box centre [m]
+    tilt_deg: 0.0                # > 0: tilt the near face up for the read (works with the flat squeeze, not the pinch)
+    squeeze: 0.015               # fingertips commanded this far inside the faces [m]
+    start_scatter: 0.03          # the box is put down within +- this of home in x and y [m]
+    rest_back: 0.0               # optional: the turn out slides the box this far toward the robot [m]. 0.03 not validated yet (3 boxes), 0.05 ends outside the zone
+    turn_out_deg: 45.0           # commanded turn after the read. The box follows about 16 deg short in about half of the turns (the fingertips slip)
+    turn_out_extra_deg: 12.0     # scripted routine only: added to turn_out_deg, scaled with the table height (robot/routine.show_turn_out). Sim 12/20, venue height (table 7.3 +- 1.2 cm below the pelvis), with grip_table_ref and routine_rest_back: 8/8 boxes
+    late_start: 0.08             # scripted routine: largest tracking error of ONE hand during the turn in that the planner accepts [m]
+    grip_table_ref: -0.048       # scripted routine: table height vs the pelvis [m] at which the hands pinch at grip_up; on a lower table they pinch that much higher on the faces (at most grip_table_max). Sim 12/20: needed at venue height, the left hand could not reach the box otherwise
+    routine_rest_back: 0.02      # scripted routine only (the demonstrations use rest_back): the turn out slides the box this far toward the robot [m]
+    grip_table_max: 0.035        # ... but never more than this above grip_up [m] (box 12.5 cm high)
+    zone_x: [0.27, 0.375]        # a grasp is only planned with the box centre inside this zone (pelvis frame) [m];
+    zone_y: 0.08                 # outside it the routine stops and asks for the box to be placed again
+  timing_scale: 1.6              # contact / squeeze / release phases of every expert this much slower than
+                                 # the sim-tuned defaults (rotation at 1.0: 38/64 vs 47/64, the box slides)
+  timing_scale_free: 1.6         # reach and retreat (joint-space moves; at 1.0 they peak ~1.5-1.8 rad/s,
+                                 # under robot.max_joint_speed)
+  rotate:
+    # true: each rotation turns the box to the next 45 deg landmark (square, or a corner toward the
+    # robot), an end the policy can see; stroke/start below are then unused. false: random strokes.
+    to_landmark: true
+    # Start angles of the landmark strokes, u [deg] along the turn relative to a square landmark (target:
+    # square for u < -8, else the diagonal): a fraction landmark_p_near starts near a landmark (+-6 deg),
+    # the rest anywhere in landmark_u. The base data used [-52, 8]: starts 8-37 deg past square (after a
+    # stroke that overshot) were missing, and the VLA did not start turning from there.
+    landmark_u: [-52, 8]
+    landmark_p_near: 0.5
+    stroke: [35, 45]             # turn per stroke
+    start: [0, 45]               # how far off square the box starts
+    # Direction the label-check routine turns the box, per gripper arm. Every second stroke starts ~50 deg
+    # off square; in the generated data those succeed: gripper left cw 82% / ccw 73%, gripper right
+    # ccw 85% / cw 90% (n ~100 each); right + ccw is validated end to end in sim.
+    routine_turn: {right: ccw, left: cw}
+  straighten:
+    start: [3, 40]               # how far off square the box starts; the stroke turns it back to square
+  push:
+    start_yaw: 12                # +- box yaw at the start
+  pull:
+    start_yaw: 5
+    lateral: 0.08                # boxes start up to +-this off the centre line [m]; the pull slides them
+                                 # back toward y = 0 (up to 6 cm), undoing the drift of earlier strokes
+
+randomization:
+  # Defaults of gen_demos.py, eval_policy_sim.py and faces_sim.py.
+  dynamics: true                 # per-episode box mass and friction
+  box_mass: [0.05, 0.08]          # empty boxes (confirmed 12/19), 1.1 mm board: about 60 g, estimated, not weighed
+  box_friction: [0.35, 0.90]     # static; dynamic = 0.80-0.95 x static
+  hand_friction: 1.0             # robot surfaces (rubber-like; on the real robot: anti-slip gloves)
+  camera_jitter_pos: 0.03        # +- head-camera mount offset [m]
+  camera_jitter_rot: 0.08        # +- head-camera mount rotation [rad] (~4.6 deg)
+  camera_up_extra: 0.08          # 0 .. this much higher [m]: the venue photos show the camera 2-7 cm higher above the table than the model
+  camera_pitch_down_extra: 0.07  # 0 .. this much steeper [rad] (~4 deg), as in the same photos
+  table_dz: 0.03                 # +- table height change relative to the pelvis [m]
+  # Standing distance per box: the table edge is table.front_x - table_dx_closer .. + table_dx_farther ahead of the
+  # pelvis. Not symmetric: the box is turned 0.33 m ahead of the pelvis (the two-hand pinch fails at 0.38 m,
+  # 5/48 boxes), and it has to stand on the table, so the edge can be at most about 0.25 m away; closer is free
+  # until the body meets the table (about 0.10 m).
+  table_dx_closer: 0.12
+  table_dx_farther: 0.03
+  lateral: 0.05                  # +- box placement to the side [m]
+  random_labels: true            # a new label set (products, faces, layout, mismatches) per run seed
+  clutter: 4                     # flat sheets (tags, paper) on the table around the box
+  action_noise: 0.04             # gen_demos.py only: DART noise on the expert's commands [rad]
+  noise_fraction: 0.5            # gen_demos.py only: share of episodes with that noise
+  arm_gain: 0.10                 # +- per-joint scale of the arm PD stiffness (damping by its square root)
+  arm_q_jitter: 0.035            # +- start arm joint offset from the ready pose [rad]
+  nudge_fraction: 0.3            # gen_demos.py only: share of episodes where the box is moved during the approach
+  nudge: [0.010, 0.020]          # ... by this distance [m], random direction; the expert re-plans to the new pose
+
+visual:
+  # Per-batch look, independent of the randomization switches above.
+  dome_intensity: [150, 700]
+  sun_intensity: [0, 700]
+  white_box_probability: 0.0     # the venue has one kind of box
+  box_color: "#DCB893"           # light kraft. Tuned so that the lit top face renders like the head-camera photo of 12/19
+                                 # (#DCC5A6 there; the renderer washes colours out, so the material is more saturated)
+  box_color_gain: [0.90, 1.10]   # brightness per batch, for the lighting
+  table_color: "#A0A4A4"         # the venue's table top as seen on site (12/19), sRGB
+  table_color_probability: 1.0   # every batch has that colour (no white cloth, confirmed 12/19); brightness x table_color_gain
+  table_color_gain: [0.40, 0.65]  # in the head-camera photo the table is 1.8x darker than the box top (#788381 vs #DCC5A6): the material is darker than the nominal colour
+  white_table_probability: 0.0   # unused while table_color_probability is 1.0
+  clutter_hidden_probability: 0.35
+  backdrop_probability: 0.9      # plain floor instead of the grid
+  floor_grey_probability: 0.8    # of those: a grey floor like the venue's carpet (else any colour)
+  floor_grey_value: [0.12, 0.35]
+  table_yaw_deg: 12.0            # the table as the camera sees it is turned by up to +- this (photo 12/19: about 10 deg)
+  table_shift_y: 0.18            # ... and its centre is up to +- this to the side [m] (photo: about 0.15)
+
+policy:
+  # Control steps of each predicted chunk (X-VLA: 30 steps = 1 s) run before switching to the next one,
+  # per primitive; 0 = the whole chunk. A command-line --exec_steps overrides this. Whole chunks keep a
+  # rotation's squeeze steady (10-step chunks: rotate 8 -> 2/16, same scenes); the push needs to react
+  # to the box starting to turn (10-step chunks: push 7 -> 10/16).
+  exec_steps: {rotate: 0, straighten: 0, push: 10, pull: 0, show: 0}
+
+# Attaching the shipping tag (attach_tag.py, docs/attach_tag.md): the tags stand upright in three paper cups,
+# the Dex1 gripper (right arm) takes one by its upper corner and puts it on the centre of the box top.
+# Pelvis frame, metres and degrees.
+attach:
+  box_xy: [0.33, 0.0]            # where the box stands after the label check (primitives.show.home)
+  # The head camera finds the cups (find:). These marks are the layout to aim for, and what `plan` without a picture
+  # and --marks use; heading counts in both cases. All three are inside the head camera's full 16:9 picture (its 4:3
+  # crop would cut P-303) and clear of the right hand and the box corners while the box is turned. heading: direction
+  # of the tags' planes (0 = straight ahead); the backs (hook-and-loop dots) face left, toward the box. Two loose tags
+  # per cup, one leaning to each side; where they really are comes from the head camera.
+  cups:
+    P-101: {xy: [0.48, -0.095], heading: 8}
+    P-202: {xy: [0.47, -0.205], heading: -5}
+    P-303: {xy: [0.44, -0.315], heading: -15}
+  # Where to look for the cups [m], and which is which: the cups 1, 2, 3 (--tag) from left to right, by
+  # their names above. All must be seen; nothing on the tags is read.
+  # by: near = the cups stand in a column and count 1, 2, 3 from the robot outward (12/19 on site); left = a row,
+  # counted from left to right; auto = whichever way the cups spread more.
+  find: {x: [0.30, 0.62], y: [-0.45, 0.10], order: [P-101, P-202, P-303], by: auto}
+  # Measured 12/19: 9.1 cm high, 7.7 cm across the mouth (outside), 5.0 cm across the bottom. lip: width of the rolled
+  # rim, ESTIMATED; the tags wedge against the wall inside it, and 2.5 mm here lets them stick out about 1 cm more.
+  cup: {height: 0.091, r_top: 0.0385, r_bottom: 0.025, lip: 0.0025}
+  tag: {width: 0.06, height: 0.09, sticks_out: 0.045}  # sticks_out: most a tag rises above the rim [m]
+  # Hold of the top edge: the pads end `along` the width from its middle and `depth` below the edge; pad_x = that
+  # point in the palm frame; inward: see grip_pose(). ways: [fingers below the tag's width axis (deg), share of the
+  # tag's lean that the hand follows], tried in this order.
+  grip: {along: 0.0, depth: 0.012, pad_x: 0.145, inward: 0.003, ways: [[35, 0.5], [42, 0.5], [35, 0.0], [42, 0.0], [28, 0.5]]}
+  place: {pitch: 15, roll: -90, height: 0.015}        # the hand's yaw follows from the grip; tag centre above the box top
+  press: {pitch: 50, tip_x: 0.147, depth: 0.002, hold: 0.5}  # closed fingertips commanded this far below the box top
+  # The left rubber hand holds the tag (and the 60 g box) down while the right hand lets go. depth: below the top of
+  # a 4 mm stack of card and dots; with 0 it does not touch a thinner one, and the gripper drags the tag out (sim: 23 mm).
+  tack: {enabled: true, yaw: -75, pitch: 35, roll: -45, tip: [0.128, -0.035, 0.0], offset: [0.01, 0.03], depth: 0.003}
+  bias: [0.0, 0.0]               # correction added to the place and press points [m], from measured errors
+  open_mm: {pick: 12, release: 12}                    # total finger opening beyond closed
+  limits: {pos: 0.003, rot: 3.0, body: 0.03, arms: 0.02, obstacle: 0.003, rim: 0.001}  # a plan outside these is refused
+  # Dex1 motor angle per mm of total opening (5.4 rad = open, 89 mm in the model). CHECK on the real gripper.
+  gripper_rad_per_mm: 0.0607
+
+# Handing the box over (turn_release.py, docs/turn_release.md): both hands pinch it, lift it, the waist turns 90 deg to
+# the left or right and the hands let go above a larger box that stands there (not looked for: its place is fixed).
+release:
+  box_xy: [0.33, 0.0]            # where the box stands (primitives.show.home)
+  angle: 90.0                    # waist turn [deg]
+  carry_xy: [0.33, 0.0]          # box centre while it is carried, in the turning torso frame: it lands at (0, +-0.33)
+  grip_up: 0.015                 # pinch above the box centre: the box hangs below the two fingertips [m]
+  squeeze: 0.015                 # fingertips commanded this far inside the faces [m]
+  gap: 0.05                      # open hands: fingertips off the faces [m]
+  lift: 0.10                     # box bottom above the table while the waist turns [m]
+  drop: 0.03                     # ... and when the hands let go [m]
+  leave: 0.15                    # open hands raised to the height of a box carried this high before turning back [m]
+  turn_seconds: 4.0              # cosine profile: peak 0.62 rad/s
+  max_waist_speed: 0.8           # [rad/s], also enforced by robot/g1.py
+  max_off_square: 71.0           # plan_turned() also tries the cube's other faces: up to 45 + follow [deg]
+  follow: 25.0                   # the pinch line turns with the box up to this [deg]; the arms reach no farther
+  # The larger box: rim at most as high as the table. Size [x, y] kept clear below the hands; it must fit in front of
+  # the table's edge (x 0.22).
+  receiver: {size: [0.40, 0.40], height: 0.30}
+  limits: {pos: 0.003, rot: 3.0, body: 0.03, legs: 0.05, arms: 0.02, table: 0.02, box: 0.01, cups: 0.01, receiver: 0.02}

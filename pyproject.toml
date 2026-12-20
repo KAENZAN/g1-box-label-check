@@ -1,0 +1,16 @@
+[project]
+name = "g1-box-flip"
+version = "0.0.1"
+description = "Sim-data VLA fine-tuning for Unitree G1 box rotation (Humanoid Hack Tokyo 3, task 3)"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pyyaml"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]

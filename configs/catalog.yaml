@@ -1,0 +1,24 @@
+# Products and shipping tags (荷札) of challenge 3: the organizers' table (condition sheet, 12/18).
+# The product names are made up and have nothing to do with what is in the box.
+#
+# A product label (about 6 x 9 cm, one per side face, 1-4 per box) prints 品名 (name), 品番 (part number)
+# and 数量 (quantity), text only (no QR code), characters 8 mm high or more. A shipping tag (6 x 9 cm
+# card) prints 行き先 (destination) and 品番; 3 kinds, 6 cards of each, in a shallow basket.
+# The tag whose 品番 equals the box's is the one to attach (perception/label_check.decide).
+#   part_no   as printed; compared after normalization (upper case, no spaces, O=0, I=1)
+#   names     names[0] as printed; more entries are accepted spellings
+#   quantity  the number printed after 数量, unit = the counter printed behind it
+#   tag       which tag: id and its printed destination
+products:
+  - {part_no: "P-101", names: [緑茶ティーバッグ], quantity: 20, unit: 袋, tag: {id: T1, destination: 東京センター行き}}
+  - {part_no: "P-202", names: [紙コップ], quantity: 50, unit: 個, tag: {id: T2, destination: 大阪センター行き}}
+  - {part_no: "P-303", names: [ボールペン], quantity: 10, unit: 本, tag: {id: T3, destination: 福岡センター行き}}
+tags_per_kind: 6        # 3 kinds x 6 cards
+boxes: {judged: 8, spare: 2}
+# "Some boxes have faces that disagree in 品番 or 数量." Which values a disagreeing label prints is not
+# given; in the sim it prints another product's 品番, one of these near-miss 品番, or another quantity.
+decoys:
+  - {part_no: "P-110", names: [緑茶ティーバッグ]}
+  - {part_no: "P-220", names: [紙コップ]}
+  - {part_no: "P-330", names: [ボールペン]}
+  - {part_no: "P-404", names: [付箋]}
